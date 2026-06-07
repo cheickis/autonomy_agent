@@ -1,0 +1,37 @@
+control:
+  drive_forward:
+    throttle: 0.5
+    steering: 0.0
+    brake: 0.0
+
+  turn_left:
+    throttle: 0.3
+    steering: -0.6
+    brake: 0.0
+
+  turn_right:
+    throttle: 0.3
+    steering: 0.6
+    brake: 0.0
+
+  avoid_obstacle:
+    throttle: 0.1
+    steering: -0.5
+    brake: 0.3
+
+  stop:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
+
+  safe_slow:
+    throttle: 0.1
+    steering: 0.0
+    brake: 0.2
+
+perception:
+  min_confidence: 0.5
+
+mock:
+  scenario_duration_steps: 30
+  max_speed: 5.0

@@ -1,4 +1,4 @@
-def update_state(perception: dict, telemetry: dict) -> dict:
+def update_state(perception: dict, telemetry: dict, config: dict | None = None) -> dict:
     """
     Convert perception + telemetry into a high-level driving state.
     """
@@ -7,7 +7,11 @@ def update_state(perception: dict, telemetry: dict) -> dict:
     confidence = perception["confidence"]
     speed = telemetry["speed"]
 
-    if confidence < 0.5:
+    min_confidence = 0.5
+    if config is not None:
+        min_confidence = config.get("perception", {}).get("min_confidence", 0.5)
+
+    if confidence < min_confidence:
         state = "safe_slow"
     elif cue == "stop":
         state = "stop"

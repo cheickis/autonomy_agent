@@ -4,7 +4,7 @@ from agent.perception import analyze_frame
 from agent.state_machine import update_state
 
 
-def run_agent(adapter, steps: int = 150) -> None:
+def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
     logger = EventLogger()
 
     for _ in range(steps):
@@ -12,8 +12,8 @@ def run_agent(adapter, steps: int = 150) -> None:
         telemetry = adapter.get_telemetry()
 
         perception = analyze_frame(frame)
-        state_info = update_state(perception, telemetry)
-        command = compute_command(state_info)
+        state_info = update_state(perception, telemetry, config=config)
+        command = compute_command(state_info, config=config)
 
         adapter.send_command(
             throttle=command["throttle"],

@@ -1,6 +1,7 @@
 import argparse
 
 from adapters.mock_adapter import MockAdapter
+from agent.config import load_config
 from agent.main_loop import run_agent
 
 
@@ -18,15 +19,21 @@ def main() -> None:
         default=150,
         help="Number of simulation steps to run",
     )
+    parser.add_argument(
+        "--config",
+        default="config/settings.yaml",
+        help="Path to config YAML file",
+    )
 
     args = parser.parse_args()
+    config = load_config(args.config)
 
     if args.adapter == "mock":
         adapter = MockAdapter()
     else:
         raise ValueError(f"Unsupported adapter: {args.adapter}")
 
-    run_agent(adapter=adapter, steps=args.steps)
+    run_agent(adapter=adapter, steps=args.steps, config=config)
 
 
 if __name__ == "__main__":
