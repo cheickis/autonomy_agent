@@ -97,3 +97,13 @@ class MockAdapter(SimulatorAdapter):
     @staticmethod
     def _clamp(value: float, low: float, high: float) -> float:
         return max(low, min(high, value))
+    
+    def get_mission_status(self) -> dict:
+        completed = self.step >= 150
+
+        return {
+            "active": not completed,
+            "completed": completed,
+            "failed": False,
+            "reason": "mock_mission_complete" if completed else None,
+        }

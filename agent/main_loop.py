@@ -8,6 +8,18 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
     logger = EventLogger()
 
     for _ in range(steps):
+        mission_status = adapter.get_mission_status()
+
+        if not mission_status.get("active", True):
+            print(f"Mission stopped: {mission_status}")
+            logger.log(
+                {
+                    "event_type": "mission_stopped",
+                    "mission_status": mission_status,
+                }
+            )
+            break
+
         frame = adapter.get_frame()
         telemetry = adapter.get_telemetry()
 
@@ -22,6 +34,8 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
         )
 
         event = {
+            "event_type": "agent_step",
+            "mission_status": mission_status,
             "telemetry": telemetry,
             "perception": perception,
             "state": state_info,

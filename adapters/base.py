@@ -19,3 +19,8 @@ class SimulatorAdapter(ABC):
     def send_command(self, throttle: float, steering: float, brake: float) -> None:
         """Send joystick-style command to the simulator."""
         raise NotImplementedError
+
+    @abstractmethod
+    def get_mission_status(self) -> dict[str, Any]:
+        """Return mission status."""
+        raise NotImplementedError
