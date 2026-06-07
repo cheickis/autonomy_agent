@@ -8,10 +8,16 @@ class MockAdapter(SimulatorAdapter):
     Simple mock simulator.
 
     It generates fake frames and fake telemetry.
-    For now, the frame is just a NumPy array with simple scenario metadata.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, config: dict | None = None) -> None:
+        mock_config = {}
+        if config is not None:
+            mock_config = config.get("mock", {})
+
+        self.scenario_duration_steps = mock_config.get("scenario_duration_steps", 30)
+        self.max_speed = mock_config.get("max_speed", 5.0)
+
         self.step = 0
         self.speed = 0.0
         self.heading = 0.0
@@ -29,15 +35,15 @@ class MockAdapter(SimulatorAdapter):
         scenario = self._current_scenario()
 
         if scenario == "go":
-            frame[:, :, 1] = 120  # green-ish
+            frame[:, :, 1] = 120
         elif scenario == "left":
-            frame[:, :320, 2] = 180  # red on left half
+            frame[:, :320, 2] = 180
         elif scenario == "right":
-            frame[:, 320:, 2] = 180  # red on right half
+            frame[:, 320:, 2] = 180
         elif scenario == "stop":
-            frame[:, :, 2] = 255  # red frame
+            frame[:, :, 2] = 255
         elif scenario == "obstacle":
-            frame[180:300, 260:380, :] = 255  # white block
+            frame[180:300, 260:380, :] = 255
 
         return frame
 
@@ -67,7 +73,7 @@ class MockAdapter(SimulatorAdapter):
 
         self.speed += throttle * 0.10
         self.speed -= brake * 0.25
-        self.speed = self._clamp(self.speed, 0.0, 5.0)
+        self.speed = self._clamp(self.speed, 0.0, self.max_speed)
 
         self.heading += steering * 0.05
         self.x += self.speed * 0.1
@@ -76,7 +82,7 @@ class MockAdapter(SimulatorAdapter):
         self.step += 1
 
     def _current_scenario(self) -> str:
-        phase = (self.step // 30) % 5
+        phase = (self.step // self.scenario_duration_steps) % 5
 
         scenarios = [
             "go",

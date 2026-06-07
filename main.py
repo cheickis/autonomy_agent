@@ -29,7 +29,7 @@ def main() -> None:
     config = load_config(args.config)
 
     if args.adapter == "mock":
-        adapter = MockAdapter()
+        adapter = MockAdapter(config=config)
     else:
         raise ValueError(f"Unsupported adapter: {args.adapter}")
 
