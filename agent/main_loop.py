@@ -1,16 +1,22 @@
 from agent.controller import compute_command
+from agent.frame_logger import FrameLogger
 from agent.logger import AgentLogger
 from agent.perception import analyze_frame
-from agent.state_machine import update_state
-from agent.frame_logger import FrameLogger
 from agent.reasoner import VLMReasoner
 from agent.reasoning_gate import should_call_reasoner
+from agent.state_machine import update_state
 
 
 def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
     logger = AgentLogger()
     frame_logger = FrameLogger()
-    reasoner = VLMReasoner(enabled=config.get("reasoning", {}).get("enabled", False) if config else False)
+
+    reasoning_enabled = (
+        config.get("reasoning", {}).get("enabled", False)
+        if config
+        else False
+    )
+    reasoner = VLMReasoner(enabled=reasoning_enabled)
 
     for _ in range(steps):
         mission_status = adapter.get_mission_status()
@@ -27,14 +33,20 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
 
         frame = adapter.get_frame()
         telemetry = adapter.get_telemetry()
+
         frame_path = frame_logger.save_frame(
             frame,
             step=telemetry.get("step"),
-            )
+        )
+
+        frame_info = {
+            "frame_id": telemetry.get("step"),
+            "frame_source": "mock",
+            "frame_path": frame_path,
+        }
 
         perception = analyze_frame(frame)
-        state_info = update_state(perception, telemetry, config=config)
-        command = compute_command(state_info, config=config)
+
         reasoning = {
             "called": False,
             "result": None,
@@ -44,18 +56,15 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
             reasoning["called"] = True
             reasoning["result"] = reasoner.analyze(frame, telemetry)
 
-
+        state_info = update_state(perception, telemetry, config=config)
+        command = compute_command(state_info, config=config)
 
         adapter.send_command(
             throttle=command["throttle"],
             steering=command["steering"],
             brake=command["brake"],
         )
-        frame_info = {
-                "frame_id": telemetry.get("step"),
-                "frame_source": "mock",
-                "frame_path": frame_path,
-            }
+
         event = {
             "event_type": "agent_step",
             "mission_status": mission_status,
