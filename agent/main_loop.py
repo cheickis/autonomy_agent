@@ -2,10 +2,11 @@ from agent.controller import compute_command
 from agent.logger import AgentLogger
 from agent.perception import analyze_frame
 from agent.state_machine import update_state
-
+from agent.frame_logger import FrameLogger
 
 def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
     logger = AgentLogger()
+    frame_logger = FrameLogger()
 
     for _ in range(steps):
         mission_status = adapter.get_mission_status()
@@ -22,6 +23,10 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
 
         frame = adapter.get_frame()
         telemetry = adapter.get_telemetry()
+        frame_path = frame_logger.save_frame(
+            frame,
+            step=telemetry.get("step"),
+            )
 
         perception = analyze_frame(frame)
         state_info = update_state(perception, telemetry, config=config)
@@ -35,6 +40,7 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
         frame_info = {
                 "frame_id": telemetry.get("step"),
                 "frame_source": "mock",
+                "frame_path": frame_path,
             }
         event = {
             "event_type": "agent_step",

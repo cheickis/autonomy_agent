@@ -56,6 +56,7 @@ for _, row in agent_steps.iterrows():
         {
             "timestamp": row.get("timestamp"),
             "frame_id": frame_info.get("frame_id"),
+            "frame_path": frame_info.get("frame_path"),
             "frame_source": frame_info.get("frame_source"),
             "step": telemetry.get("step"),
             "scenario": telemetry.get("scenario"),
