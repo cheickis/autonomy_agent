@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from agent.frame_utils import blank_frame, normalize_frame
+
 
 class HackathonAdapter:
     """
@@ -21,6 +23,7 @@ class HackathonAdapter:
     Current status:
         - Structurally valid
         - Uses safe placeholder data
+        - Has robust frame normalization
         - Ready for real simulator API integration
     """
 
@@ -31,6 +34,7 @@ class HackathonAdapter:
         self.max_steps = int(self.hackathon_config.get("max_steps", 150))
         self.image_width = int(self.hackathon_config.get("image_width", 640))
         self.image_height = int(self.hackathon_config.get("image_height", 480))
+        self.assume_rgb = bool(self.hackathon_config.get("assume_rgb", False))
         self.use_real_api = bool(self.hackathon_config.get("use_real_api", False))
 
         self.step = 0
@@ -42,36 +46,21 @@ class HackathonAdapter:
             "brake": 0.0,
         }
 
+        self.last_valid_frame = blank_frame(
+            width=self.image_width,
+            height=self.image_height,
+        )
+
         self._connect()
 
     def _connect(self) -> None:
         """
         Connect to the real simulator API if enabled.
-
-        Placeholder behavior:
-            use_real_api=False keeps the adapter in synthetic mode.
-
-        Later, this is where we will initialize:
-            - HTTP client
-            - WebSocket client
-            - simulator session
-            - authentication token
-            - stream handles
         """
         if not self.use_real_api:
             self.connected = False
             return
 
-        # TODO:
-        # Replace with real simulator connection logic.
-        #
-        # Example future fields:
-        #   self.base_url = self.hackathon_config["base_url"]
-        #   self.session = requests.Session()
-        #   response = self.session.get(f"{self.base_url}/health")
-        #   response.raise_for_status()
-        #
-        # For now, fail clearly if someone enables real API without implementation.
         raise NotImplementedError(
             "Hackathon real simulator API is not implemented yet. "
             "Set hackathon.use_real_api=false or implement _connect()."
@@ -81,29 +70,31 @@ class HackathonAdapter:
         """
         Return the latest simulator frame.
 
-        Expected output:
+        Output:
             numpy.ndarray with shape (H, W, 3), dtype uint8
         """
         if self.use_real_api:
-            return self._fetch_frame_from_simulator()
+            raw_frame = self._fetch_frame_from_simulator()
+        else:
+            raw_frame = self._synthetic_frame()
 
-        return self._synthetic_frame()
+        frame = normalize_frame(
+            frame=raw_frame,
+            width=self.image_width,
+            height=self.image_height,
+            assume_rgb=self.assume_rgb,
+        )
+
+        self.last_valid_frame = frame
+        return frame
 
     def get_telemetry(self) -> dict[str, Any]:
         """
         Return normalized simulator telemetry.
-
-        Required normalized fields:
-            step
-            speed
-
-        Helpful debug fields:
-            scenario
-            cue
-            adapter
         """
         if self.use_real_api:
-            return self._fetch_telemetry_from_simulator()
+            raw_telemetry = self._fetch_telemetry_from_simulator()
+            return self._normalize_telemetry(raw_telemetry)
 
         return self._synthetic_telemetry()
 
@@ -115,17 +106,12 @@ class HackathonAdapter:
     ) -> None:
         """
         Send joystick-style command to simulator.
-
-        Command contract:
-            throttle: 0.0 to 1.0
-            steering: -1.0 to 1.0
-            brake: 0.0 to 1.0
         """
-        command = {
-            "throttle": float(max(0.0, min(1.0, throttle))),
-            "steering": float(max(-1.0, min(1.0, steering))),
-            "brake": float(max(0.0, min(1.0, brake))),
-        }
+        command = self._normalize_command(
+            throttle=throttle,
+            steering=steering,
+            brake=brake,
+        )
 
         self.last_command = command
 
@@ -137,25 +123,97 @@ class HackathonAdapter:
     def get_mission_status(self) -> dict[str, Any]:
         """
         Return mission status.
-
-        Required fields:
-            active
-            completed
-            failed
-            reason
         """
         if self.use_real_api:
-            return self._fetch_mission_status_from_simulator()
+            raw_status = self._fetch_mission_status_from_simulator()
+            return self._normalize_mission_status(raw_status)
 
         return self._synthetic_mission_status()
+
+    def _normalize_command(
+        self,
+        throttle: float,
+        steering: float,
+        brake: float,
+    ) -> dict[str, float]:
+        return {
+            "throttle": float(max(0.0, min(1.0, throttle))),
+            "steering": float(max(-1.0, min(1.0, steering))),
+            "brake": float(max(0.0, min(1.0, brake))),
+        }
+
+    def _normalize_telemetry(
+        self,
+        telemetry: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """
+        Convert real simulator telemetry into the normalized format expected
+        by the autonomy loop.
+        """
+        telemetry = telemetry or {}
+
+        step = telemetry.get("step", self.step)
+        speed = telemetry.get("speed", telemetry.get("velocity", 0.0))
+        cue = telemetry.get("cue", "unknown")
+        scenario = telemetry.get("scenario", "hackathon_real")
+
+        try:
+            step_int = int(step)
+        except (TypeError, ValueError):
+            step_int = self.step
+
+        try:
+            speed_float = float(speed)
+        except (TypeError, ValueError):
+            speed_float = 0.0
+
+        normalized = dict(telemetry)
+        normalized.update(
+            {
+                "step": step_int,
+                "speed": speed_float,
+                "cue": str(cue),
+                "scenario": str(scenario),
+                "adapter": "hackathon",
+            }
+        )
+
+        self.step = max(self.step, step_int)
+
+        return normalized
+
+    def _normalize_mission_status(
+        self,
+        status: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """
+        Convert real simulator mission status into the normalized format
+        expected by the main loop.
+        """
+        status = status or {}
+
+        completed = bool(status.get("completed", False))
+        failed = bool(status.get("failed", False))
+
+        active = status.get("active")
+
+        if active is None:
+            active = not completed and not failed
+
+        return {
+            "active": bool(active),
+            "completed": completed,
+            "failed": failed,
+            "reason": str(status.get("reason", "running")),
+        }
 
     def _synthetic_frame(self) -> np.ndarray:
         """
         Synthetic frame used before the real simulator API is available.
         """
-        return np.zeros(
-            (self.image_height, self.image_width, 3),
-            dtype=np.uint8,
+        return blank_frame(
+            width=self.image_width,
+            height=self.image_height,
         )
 
     def _synthetic_telemetry(self) -> dict[str, Any]:
@@ -189,7 +247,7 @@ class HackathonAdapter:
             ),
         }
 
-    def _fetch_frame_from_simulator(self) -> np.ndarray:
+    def _fetch_frame_from_simulator(self) -> Any:
         """
         Fetch one image frame from the real simulator.
 
@@ -200,7 +258,7 @@ class HackathonAdapter:
 
     def _fetch_telemetry_from_simulator(self) -> dict[str, Any]:
         """
-        Fetch telemetry from the real simulator and normalize it.
+        Fetch telemetry from the real simulator.
 
         TODO:
         Implement after receiving simulator API details.
