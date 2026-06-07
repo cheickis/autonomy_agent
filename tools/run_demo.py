@@ -53,6 +53,31 @@ def main() -> None:
         help="Run the demo without printing the summary.",
     )
 
+    parser.add_argument(
+        "--export-csv",
+        action="store_true",
+        help="Export the latest run log to CSV after the demo.",
+    )
+
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="Replay the latest run after the summary.",
+    )
+
+    parser.add_argument(
+        "--replay-delay",
+        type=float,
+        default=0.0,
+        help="Delay in seconds between replayed steps. Default: 0.0",
+    )
+
+    parser.add_argument(
+        "--replay-compact",
+        action="store_true",
+        help="Use compact one-line replay output.",
+    )
+
     args = parser.parse_args()
 
     if not args.config.exists():
@@ -79,22 +104,55 @@ def main() -> None:
         )
         sys.exit(demo_return_code)
 
-    if args.skip_summary:
-        return
+    if not args.skip_summary:
+        summary_command = [
+            sys.executable,
+            "tools/summarize_run.py",
+        ]
 
-    summary_command = [
-        sys.executable,
-        "tools/summarize_run.py",
-    ]
+        summary_return_code = run_command(summary_command)
 
-    summary_return_code = run_command(summary_command)
+        if summary_return_code != 0:
+            print(
+                f"Summary failed with exit code {summary_return_code}",
+                file=sys.stderr,
+            )
+            sys.exit(summary_return_code)
 
-    if summary_return_code != 0:
-        print(
-            f"Summary failed with exit code {summary_return_code}",
-            file=sys.stderr,
-        )
-        sys.exit(summary_return_code)
+    if args.export_csv:
+        csv_command = [
+            sys.executable,
+            "tools/export_run_csv.py",
+        ]
+
+        csv_return_code = run_command(csv_command)
+
+        if csv_return_code != 0:
+            print(
+                f"CSV export failed with exit code {csv_return_code}",
+                file=sys.stderr,
+            )
+            sys.exit(csv_return_code)
+
+    if args.replay:
+        replay_command = [
+            sys.executable,
+            "tools/replay_run.py",
+            "--delay",
+            str(args.replay_delay),
+        ]
+
+        if args.replay_compact:
+            replay_command.append("--compact")
+
+        replay_return_code = run_command(replay_command)
+
+        if replay_return_code != 0:
+            print(
+                f"Replay failed with exit code {replay_return_code}",
+                file=sys.stderr,
+            )
+            sys.exit(replay_return_code)
 
 
 if __name__ == "__main__":
