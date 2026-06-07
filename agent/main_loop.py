@@ -32,10 +32,14 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
             steering=command["steering"],
             brake=command["brake"],
         )
-
+        frame_info = {
+                "frame_id": telemetry.get("step"),
+                "frame_source": "mock",
+            }
         event = {
             "event_type": "agent_step",
             "mission_status": mission_status,
+            "frame_info": frame_info,
             "telemetry": telemetry,
             "perception": perception,
             "state": state_info,

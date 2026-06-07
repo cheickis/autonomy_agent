@@ -50,10 +50,13 @@ for _, row in agent_steps.iterrows():
     perception = row.get("perception", {}) or {}
     state = row.get("state", {}) or {}
     command = row.get("command", {}) or {}
+    frame_info = row.get("frame_info", {}) or {}
 
     rows.append(
         {
             "timestamp": row.get("timestamp"),
+            "frame_id": frame_info.get("frame_id"),
+            "frame_source": frame_info.get("frame_source"),
             "step": telemetry.get("step"),
             "scenario": telemetry.get("scenario"),
             "cue": perception.get("cue"),
@@ -62,6 +65,7 @@ for _, row in agent_steps.iterrows():
             "throttle": command.get("throttle"),
             "steering": command.get("steering"),
             "brake": command.get("brake"),
+           
         }
     )
 
