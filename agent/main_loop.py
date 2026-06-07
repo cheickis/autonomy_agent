@@ -3,10 +3,14 @@ from agent.logger import AgentLogger
 from agent.perception import analyze_frame
 from agent.state_machine import update_state
 from agent.frame_logger import FrameLogger
+from agent.reasoner import VLMReasoner
+from agent.reasoning_gate import should_call_reasoner
+
 
 def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
     logger = AgentLogger()
     frame_logger = FrameLogger()
+    reasoner = VLMReasoner(enabled=config.get("reasoning", {}).get("enabled", False) if config else False)
 
     for _ in range(steps):
         mission_status = adapter.get_mission_status()
@@ -31,6 +35,16 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
         perception = analyze_frame(frame)
         state_info = update_state(perception, telemetry, config=config)
         command = compute_command(state_info, config=config)
+        reasoning = {
+            "called": False,
+            "result": None,
+        }
+
+        if should_call_reasoner(perception, telemetry, config=config):
+            reasoning["called"] = True
+            reasoning["result"] = reasoner.analyze(frame, telemetry)
+
+
 
         adapter.send_command(
             throttle=command["throttle"],
@@ -48,6 +62,7 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
             "frame_info": frame_info,
             "telemetry": telemetry,
             "perception": perception,
+            "reasoning": reasoning,
             "state": state_info,
             "command": command,
         }

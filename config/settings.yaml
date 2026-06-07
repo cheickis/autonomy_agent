@@ -35,3 +35,11 @@ perception:
 mock:
   scenario_duration_steps: 30
   max_speed: 5.0
+
+reasoning:
+  enabled: false
+  min_confidence: 0.7
+  semantic_cues:
+    - puzzle
+    - sign
+    - unknown

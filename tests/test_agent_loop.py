@@ -4,7 +4,7 @@ from adapters.mock_adapter import MockAdapter
 from agent.config import load_config
 from agent.controller import compute_command
 from agent.state_machine import update_state
-
+from agent.reasoning_gate import should_call_reasoner
 
 @pytest.fixture
 def config():
@@ -125,3 +125,32 @@ def test_mock_mission_status_completes_after_150_steps():
     assert status["completed"] is True
     assert status["failed"] is False
     assert status["reason"] == "mock_mission_complete"
+
+
+
+
+def test_reasoning_gate_disabled():
+    perception = {"cue": "unknown", "confidence": 0.1}
+    config = {"reasoning": {"enabled": False}}
+
+    assert should_call_reasoner(perception, config=config) is False
+
+
+def test_reasoning_gate_low_confidence_enabled():
+    perception = {"cue": "go", "confidence": 0.4}
+    config = {"reasoning": {"enabled": True, "min_confidence": 0.7}}
+
+    assert should_call_reasoner(perception, config=config) is True
+
+
+def test_reasoning_gate_semantic_cue_enabled():
+    perception = {"cue": "puzzle", "confidence": 0.95}
+    config = {
+        "reasoning": {
+            "enabled": True,
+            "min_confidence": 0.7,
+            "semantic_cues": ["puzzle", "sign", "unknown"],
+        }
+    }
+
+    assert should_call_reasoner(perception, config=config) is True
