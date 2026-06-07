@@ -49,7 +49,8 @@ class ReasoningWorker:
     def submit(
         self,
         frame: Any,
-        telemetry: dict | None = None,
+        telemetry: dict[str, Any] | None = None,
+        perception: dict[str, Any] | None = None,
         frame_id: int | None = None,
     ) -> bool:
         """
@@ -58,10 +59,18 @@ class ReasoningWorker:
         If the queue is full, the older frame is dropped and replaced
         by the newest frame. This prevents stale reasoning.
         """
+        telemetry = telemetry or {}
+        perception = perception or {}
+
+        if frame_id is None:
+            step = telemetry.get("step")
+            if isinstance(step, int):
+                frame_id = step
 
         item = {
             "frame": frame,
-            "telemetry": telemetry or {},
+            "telemetry": telemetry,
+            "perception": perception,
             "frame_id": frame_id,
         }
 
@@ -82,6 +91,30 @@ class ReasoningWorker:
             except queue.Full:
                 return False
 
+    def _analyze_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        """
+        Run the reasoner.
+
+        Compatibility note:
+        Some tests use a FakeReasoner whose analyze() method does not accept
+        perception yet. We try the newer signature first, then fall back to
+        the older signature.
+        """
+        try:
+            return self.reasoner.analyze(
+                frame=item["frame"],
+                telemetry=item["telemetry"],
+                perception=item["perception"],
+            )
+        except TypeError as exc:
+            if "perception" not in str(exc):
+                raise
+
+            return self.reasoner.analyze(
+                frame=item["frame"],
+                telemetry=item["telemetry"],
+            )
+
     def _run(self) -> None:
         while not self._stop_event.is_set():
             try:
@@ -90,14 +123,16 @@ class ReasoningWorker:
                 continue
 
             try:
-                result = self.reasoner.analyze(
-                    item["frame"],
-                    telemetry=item["telemetry"],
-                )
+                result = self._analyze_item(item)
+
+                result_frame_id = item.get("frame_id")
+
+                if result_frame_id is None:
+                    result_frame_id = result.get("frame_id")
 
                 self.reasoning_state.update(
-                    result,
-                    frame_id=item["frame_id"],
+                    result=result,
+                    frame_id=result_frame_id,
                 )
 
             finally:

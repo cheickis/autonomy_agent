@@ -5,11 +5,19 @@ from __future__ import annotations
 from typing import Any
 
 
+SAFE_SLOW_MAX_THROTTLE = 0.1
+
+
 DEFAULT_COMMANDS: dict[str, dict[str, float]] = {
     "drive_forward": {
         "throttle": 0.5,
         "steering": 0.0,
         "brake": 0.0,
+    },
+    "safe_slow": {
+        "throttle": SAFE_SLOW_MAX_THROTTLE,
+        "steering": 0.0,
+        "brake": 0.2,
     },
     "turn_left": {
         "throttle": 0.3,
@@ -68,6 +76,30 @@ def _sanitize_command(command: dict[str, Any]) -> dict[str, float]:
     }
 
 
+def _apply_state_safety_limits(
+    state_name: str,
+    command: dict[str, float],
+) -> dict[str, float]:
+    """
+    Apply final safety limits based on the selected high-level state.
+
+    This prevents config mistakes from making cautious states too aggressive.
+    """
+    command = dict(command)
+
+    if state_name == "safe_slow":
+        command["throttle"] = min(
+            command["throttle"],
+            SAFE_SLOW_MAX_THROTTLE,
+        )
+        command["brake"] = max(
+            command["brake"],
+            0.2,
+        )
+
+    return command
+
+
 def compute_command(
     state: dict[str, Any],
     config: dict[str, Any] | None = None,
@@ -77,6 +109,7 @@ def compute_command(
 
     Example states:
         drive_forward
+        safe_slow
         turn_left
         turn_right
         avoid_obstacle
@@ -96,4 +129,10 @@ def compute_command(
 
     configured_command = controller_config.get(state_name, default_command)
 
-    return _sanitize_command(configured_command)
+    command = _sanitize_command(configured_command)
+    command = _apply_state_safety_limits(
+        state_name=state_name,
+        command=command,
+    )
+
+    return command

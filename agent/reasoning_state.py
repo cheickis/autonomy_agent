@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from threading import Lock
 from typing import Any
 
@@ -14,12 +16,32 @@ class ReasoningState:
             "frame_id": None,
         }
 
-    def update(self, result: dict[str, Any], frame_id: int | None = None) -> None:
+    def update(
+        self,
+        result: dict[str, Any],
+        frame_id: int | None = None,
+    ) -> None:
+        """
+        Store the latest reasoning result.
+
+        Backward-compatible behavior:
+        - If result includes "available", respect it.
+        - If result does not include "available" but has an action, treat it as available.
+        """
+        if frame_id is None:
+            frame_id = result.get("frame_id")
+
+        action = result.get("action")
+        available = result.get("available")
+
+        if available is None:
+            available = action is not None
+
         with self._lock:
             self._latest = {
-                "available": True,
-                "action": result.get("action"),
-                "confidence": result.get("confidence", 0.0),
+                "available": bool(available),
+                "action": action,
+                "confidence": float(result.get("confidence", 0.0)),
                 "reason": result.get("reason"),
                 "source": result.get("source"),
                 "frame_id": frame_id,
