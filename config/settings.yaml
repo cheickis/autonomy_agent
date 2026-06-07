@@ -1,5 +1,3 @@
-# config/settings.yaml
-
 agent:
   name: autonomy_agent
   loop_hz: 10
@@ -9,6 +7,37 @@ logging:
   log_dir: logs
   save_frames: true
   frame_dir: logs/frames
+
+controller:
+  drive_forward:
+    throttle: 0.5
+    steering: 0.0
+    brake: 0.0
+
+  turn_left:
+    throttle: 0.3
+    steering: -0.6
+    brake: 0.0
+
+  turn_right:
+    throttle: 0.3
+    steering: 0.6
+    brake: 0.0
+
+  avoid_obstacle:
+    throttle: 0.0
+    steering: 0.0
+    brake: 0.8
+
+  stop:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
+
+  emergency_stop:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
 
 reasoning:
   enabled: false

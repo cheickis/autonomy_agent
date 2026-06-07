@@ -1,3 +1,5 @@
+# agent/reasoning_gate.py
+
 from __future__ import annotations
 
 from typing import Any
@@ -6,32 +8,32 @@ from typing import Any
 def should_call_reasoner(
     perception: dict[str, Any],
     telemetry: dict[str, Any] | None = None,
-    config: dict | None = None,
+    config: dict[str, Any] | None = None,
 ) -> bool:
     """
-    Decide whether the VLM reasoner should be called.
+    Decide whether the current frame should be sent to the background reasoner.
 
-    The reasoner should not run every frame because it may be slow.
-    We call it only when useful:
+    The fast control loop should not call the VLM every frame.
 
-      1. reasoning is enabled
-      2. perception confidence is low
-      3. perception cue is semantic: puzzle/sign/unknown
-      4. mock semantic demo is enabled and the current step is inside demo range
+    We call the reasoner when:
+        - reasoning is enabled
+        - perception confidence is low
+        - cue is semantic: sign, puzzle, unknown
+        - mock semantic demo is active
     """
+    if not config:
+        return False
 
-    telemetry = telemetry or {}
-
-    reasoning_config = (
-        config.get("reasoning", {})
-        if config
-        else {}
-    )
+    reasoning_config = config.get("reasoning", {}) or {}
 
     if not reasoning_config.get("enabled", False):
         return False
 
-    min_confidence = reasoning_config.get("min_confidence", 0.7)
+    telemetry = telemetry or {}
+
+    cue = perception.get("cue", "unknown")
+    confidence = float(perception.get("confidence", 1.0))
+
     semantic_cues = set(
         reasoning_config.get(
             "semantic_cues",
@@ -39,19 +41,18 @@ def should_call_reasoner(
         )
     )
 
-    confidence = perception.get("confidence", 1.0)
-    cue = perception.get("cue", "unknown")
+    if cue in semantic_cues:
+        return True
+
+    min_confidence = float(reasoning_config.get("min_confidence", 0.7))
 
     if confidence < min_confidence:
         return True
 
-    if cue in semantic_cues:
-        return True
-
     if reasoning_config.get("mock_semantic_demo", False):
-        step = telemetry.get("step", -1)
+        scenario = telemetry.get("scenario", "")
 
-        if 10 <= step < 20:
+        if scenario in {"sign_left", "sign_right", "puzzle"}:
             return True
 
     return False

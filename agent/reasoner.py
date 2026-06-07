@@ -1,3 +1,5 @@
+# agent/reasoner.py
+
 from __future__ import annotations
 
 from typing import Any
@@ -5,26 +7,22 @@ from typing import Any
 
 class VLMReasoner:
     """
-    Stub interface for future vision-language reasoning.
+    Vision-language model reasoning interface.
 
-    For now, this class does not load a real model.
+    For now, this is a stub. It does not call a real VLM yet.
 
-    It supports a mock semantic demo so we can test the full architecture:
-
-        fast loop
-        → reasoning gate
-        → background worker
-        → reasoning state
-        → arbitration
-        → controller
-
-    Later, the analyze() method can be replaced with a real VLM call.
+    The purpose is to test the architecture:
+        - gated calls
+        - background worker
+        - reasoning state
+        - arbitration
+        - stale reasoning expiry
     """
 
     def __init__(
         self,
         enabled: bool = False,
-        config: dict | None = None,
+        config: dict[str, Any] | None = None,
     ):
         self.enabled = enabled
         self.config = config or {}
@@ -32,57 +30,73 @@ class VLMReasoner:
     def analyze(
         self,
         frame: Any,
-        telemetry: dict | None = None,
-    ) -> dict:
-        telemetry = telemetry or {}
-
+        telemetry: dict[str, Any] | None = None,
+        perception: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if not self.enabled:
-            return {
-                "action": None,
-                "confidence": 0.0,
-                "reason": "VLM disabled",
-                "source": "vlm_stub",
-            }
+            return self._no_action("reasoning_disabled")
 
-        reasoning_config = self.config.get("reasoning", {})
-        mock_demo_enabled = reasoning_config.get("mock_semantic_demo", False)
+        telemetry = telemetry or {}
+        perception = perception or {}
 
-        if mock_demo_enabled:
-            return self._mock_semantic_demo(telemetry)
+        reasoning_config = self.config.get("reasoning", {}) or {}
+        mock_semantic_demo = bool(
+            reasoning_config.get("mock_semantic_demo", False)
+        )
 
-        return {
-            "action": None,
-            "confidence": 0.0,
-            "reason": "VLM enabled but no model loaded yet",
-            "source": "vlm_stub",
-        }
+        if mock_semantic_demo:
+            return self._mock_semantic_reasoning(
+                telemetry=telemetry,
+                perception=perception,
+            )
 
-    def _mock_semantic_demo(self, telemetry: dict) -> dict:
-        """
-        Deterministic mock reasoning behavior.
+        return self._no_action("no_real_vlm_configured")
 
-        This simulates a visual sign/puzzle that appears during the mock run.
-        The fast perception may still say drive_forward, but the mock VLM can
-        suggest a semantic navigation action such as turn_left.
-
-        Default behavior:
-          - steps 10 to 19: suggest turn_left with high confidence
-          - otherwise: no semantic action
-        """
-
+    def _mock_semantic_reasoning(
+        self,
+        telemetry: dict[str, Any],
+        perception: dict[str, Any],
+    ) -> dict[str, Any]:
+        scenario = telemetry.get("scenario", "unknown")
         step = telemetry.get("step", -1)
 
-        if 10 <= step < 20:
+        if scenario == "sign_left":
             return {
+                "available": True,
                 "action": "turn_left",
                 "confidence": 0.92,
                 "reason": "Mock semantic sign indicates turn left.",
                 "source": "mock_vlm",
+                "frame_id": step,
             }
 
+        if scenario == "sign_right":
+            return {
+                "available": True,
+                "action": "turn_right",
+                "confidence": 0.92,
+                "reason": "Mock semantic sign indicates turn right.",
+                "source": "mock_vlm",
+                "frame_id": step,
+            }
+
+        if scenario == "puzzle":
+            return {
+                "available": True,
+                "action": "turn_left",
+                "confidence": 0.88,
+                "reason": "Mock puzzle solution selects the left path.",
+                "source": "mock_vlm",
+                "frame_id": step,
+            }
+
+        return self._no_action("mock_semantic_no_action")
+
+    def _no_action(self, reason: str) -> dict[str, Any]:
         return {
+            "available": False,
             "action": None,
             "confidence": 0.0,
-            "reason": "No mock semantic cue detected.",
-            "source": "mock_vlm",
+            "reason": reason,
+            "source": "vlm_stub",
         }

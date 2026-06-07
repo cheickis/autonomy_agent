@@ -1,41 +1,47 @@
-import numpy as np
+# agent/perception.py
+
+from __future__ import annotations
+
+from typing import Any
 
 
-def analyze_frame(frame: np.ndarray) -> dict:
+def analyze_frame(
+    frame: Any,
+    telemetry: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
-    Simple perception layer.
+    Lightweight perception layer.
 
-    Later this will use OpenCV / VLM.
-    For now, it detects mock scenarios from pixel patterns.
+    In the mock adapter, the cue comes from telemetry so we can test the full
+    autonomy loop before connecting a real vision model.
+
+    Later, this function can be replaced or extended with:
+        - classical CV
+        - object detector
+        - segmentation model
+        - VLM-assisted interpretation
     """
+    telemetry = telemetry or {}
 
-    red_mean = frame[:, :, 2].mean()
-    green_mean = frame[:, :, 1].mean()
-    white_block_mean = frame[180:300, 260:380, :].mean()
+    cue = telemetry.get("cue", "unknown")
+    scenario = telemetry.get("scenario", "unknown")
 
-    left_red = frame[:, :320, 2].mean()
-    right_red = frame[:, 320:, 2].mean()
+    confidence_by_cue = {
+        "go": 0.90,
+        "left": 0.85,
+        "right": 0.85,
+        "obstacle": 0.95,
+        "stop": 0.98,
+        "sign": 0.55,
+        "puzzle": 0.50,
+        "unknown": 0.30,
+    }
 
-    if red_mean > 200:
-        cue = "stop"
-        confidence = 0.95
-    elif white_block_mean > 200:
-        cue = "obstacle"
-        confidence = 0.90
-    elif left_red > 100 and right_red < 50:
-        cue = "left"
-        confidence = 0.85
-    elif right_red > 100 and left_red < 50:
-        cue = "right"
-        confidence = 0.85
-    elif green_mean > 80:
-        cue = "go"
-        confidence = 0.80
-    else:
-        cue = "unknown"
-        confidence = 0.30
+    confidence = confidence_by_cue.get(cue, 0.30)
 
     return {
         "cue": cue,
         "confidence": confidence,
+        "scenario": scenario,
     }
