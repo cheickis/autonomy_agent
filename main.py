@@ -1,39 +1,86 @@
+# main.py
+
+from __future__ import annotations
+
 import argparse
 
+from adapters.carla_adapter import CarlaAdapter
+from adapters.hackathon_adapter import HackathonAdapter
 from adapters.mock_adapter import MockAdapter
 from agent.config import load_config
 from agent.main_loop import run_agent
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Autonomy agent runner")
+def build_adapter(adapter_name: str, config: dict):
+    """
+    Create the selected simulator adapter.
+
+    The rest of the autonomy stack should not care whether the data comes from:
+    - mock simulation
+    - CARLA
+    - official hackathon simulator
+    """
+    adapter_name = adapter_name.lower()
+
+    if adapter_name == "mock":
+        return MockAdapter(config=config)
+
+    if adapter_name == "carla":
+        return CarlaAdapter(config=config)
+
+    if adapter_name == "hackathon":
+        return HackathonAdapter(config=config)
+
+    raise ValueError(f"Unknown adapter: {adapter_name}")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Autonomy Agent Hackathon Runner"
+    )
+
     parser.add_argument(
         "--adapter",
+        type=str,
         default="mock",
-        choices=["mock"],
-        help="Simulator adapter to use",
+        choices=["mock", "carla", "hackathon"],
+        help="Adapter backend to use.",
     )
+
     parser.add_argument(
         "--steps",
         type=int,
         default=150,
-        help="Number of simulation steps to run",
+        help="Maximum number of control-loop steps to run.",
     )
+
     parser.add_argument(
         "--config",
+        type=str,
         default="config/settings.yaml",
-        help="Path to config YAML file",
+        help="Path to YAML config file.",
     )
 
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+
     config = load_config(args.config)
+    adapter = build_adapter(args.adapter, config)
 
-    if args.adapter == "mock":
-        adapter = MockAdapter(config=config)
-    else:
-        raise ValueError(f"Unsupported adapter: {args.adapter}")
+    print(f"Starting autonomy agent")
+    print(f"Adapter: {args.adapter}")
+    print(f"Steps: {args.steps}")
+    print(f"Config: {args.config}")
+    print(f"Reasoning enabled: {config.get('reasoning', {}).get('enabled', False)}")
 
-    run_agent(adapter=adapter, steps=args.steps, config=config)
+    run_agent(
+        adapter=adapter,
+        steps=args.steps,
+        config=config,
+    )
 
 
 if __name__ == "__main__":

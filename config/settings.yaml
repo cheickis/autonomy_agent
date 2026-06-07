@@ -1,45 +1,19 @@
-control:
-  drive_forward:
-    throttle: 0.5
-    steering: 0.0
-    brake: 0.0
+# config/settings.yaml
 
-  turn_left:
-    throttle: 0.3
-    steering: -0.6
-    brake: 0.0
+agent:
+  name: autonomy_agent
+  loop_hz: 10
 
-  turn_right:
-    throttle: 0.3
-    steering: 0.6
-    brake: 0.0
-
-  avoid_obstacle:
-    throttle: 0.1
-    steering: -0.5
-    brake: 0.3
-
-  stop:
-    throttle: 0.0
-    steering: 0.0
-    brake: 1.0
-
-  safe_slow:
-    throttle: 0.1
-    steering: 0.0
-    brake: 0.2
-
-perception:
-  min_confidence: 0.5
-
-mock:
-  scenario_duration_steps: 30
-  max_speed: 5.0
+logging:
+  enabled: true
+  log_dir: logs
+  save_frames: true
+  frame_dir: logs/frames
 
 reasoning:
-  enabled: true
+  enabled: false
   min_confidence: 0.7
-  mock_semantic_demo: true
+  mock_semantic_demo: false
   semantic_cues:
     - puzzle
     - sign
@@ -48,3 +22,12 @@ reasoning:
 arbitration:
   min_reasoning_confidence: 0.75
   max_reasoning_age_steps: 3
+
+mock:
+  scenario_duration_steps: 30
+  scenarios:
+    - go
+    - left
+    - right
+    - obstacle
+    - stop
