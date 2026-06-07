@@ -5,7 +5,7 @@ from agent.perception import analyze_frame
 from agent.reasoner import VLMReasoner
 from agent.reasoning_gate import should_call_reasoner
 from agent.state_machine import update_state
-
+from agent.reasoning_state import ReasoningState
 
 def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
     logger = AgentLogger()
@@ -17,6 +17,7 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
         else False
     )
     reasoner = VLMReasoner(enabled=reasoning_enabled)
+    reasoning_state = ReasoningState()
 
     for _ in range(steps):
         mission_status = adapter.get_mission_status()
@@ -55,6 +56,10 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
         if should_call_reasoner(perception, telemetry, config=config):
             reasoning["called"] = True
             reasoning["result"] = reasoner.analyze(frame, telemetry)
+            reasoning_state.update(
+                        reasoning["result"],
+                        frame_id=telemetry.get("step"),
+                    )
 
         state_info = update_state(perception, telemetry, config=config)
         command = compute_command(state_info, config=config)
