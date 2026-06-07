@@ -1,0 +1,62 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment / secrets
+.env
+.env.*
+*.key
+*.pem
+*.secret
+
+# Logs and runtime outputs
+logs/
+*.log
+runs/
+outputs/
+recordings/
+frames/
+videos/
+
+# Data files
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.bag
+*.db3
+*.npy
+*.npz
+*.h5
+*.hdf5
+
+# CARLA / simulator heavy files
+CarlaUE4/
+carla/
+*.egg
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
