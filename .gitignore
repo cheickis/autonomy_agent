@@ -4,6 +4,7 @@ __pycache__/
 *.pyo
 *.pyd
 *.jpg
+*.vc.db
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

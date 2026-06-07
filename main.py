@@ -3,32 +3,34 @@
 from __future__ import annotations
 
 import argparse
+from typing import Any
 
-from adapters.carla_adapter import CarlaAdapter
-from adapters.hackathon_adapter import HackathonAdapter
-from adapters.mock_adapter import MockAdapter
 from agent.config import load_config
 from agent.main_loop import run_agent
 
 
-def build_adapter(adapter_name: str, config: dict):
+def build_adapter(adapter_name: str, config: dict[str, Any]):
     """
     Create the selected simulator adapter.
 
-    The rest of the autonomy stack should not care whether the data comes from:
-    - mock simulation
-    - CARLA
-    - official hackathon simulator
+    Lazy imports are used so missing/incomplete optional adapters do not break
+    the mock workflow.
     """
     adapter_name = adapter_name.lower()
 
     if adapter_name == "mock":
+        from adapters.mock_adapter import MockAdapter
+
         return MockAdapter(config=config)
 
     if adapter_name == "carla":
+        from adapters.carla_adapter import CarlaAdapter
+
         return CarlaAdapter(config=config)
 
     if adapter_name == "hackathon":
+        from adapters.hackathon_adapter import HackathonAdapter
+
         return HackathonAdapter(config=config)
 
     raise ValueError(f"Unknown adapter: {adapter_name}")
@@ -70,7 +72,7 @@ def main() -> None:
     config = load_config(args.config)
     adapter = build_adapter(args.adapter, config)
 
-    print(f"Starting autonomy agent")
+    print("Starting autonomy agent")
     print(f"Adapter: {args.adapter}")
     print(f"Steps: {args.steps}")
     print(f"Config: {args.config}")

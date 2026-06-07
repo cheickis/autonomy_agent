@@ -9,14 +9,12 @@ class VLMReasoner:
     """
     Vision-language model reasoning interface.
 
-    For now, this is a stub. It does not call a real VLM yet.
-
-    The purpose is to test the architecture:
-        - gated calls
-        - background worker
-        - reasoning state
-        - arbitration
-        - stale reasoning expiry
+    Current implementation is a stub for architecture testing:
+    - gated calls
+    - background worker
+    - reasoning state
+    - arbitration
+    - stale reasoning expiry
     """
 
     def __init__(
@@ -58,39 +56,58 @@ class VLMReasoner:
         perception: dict[str, Any],
     ) -> dict[str, Any]:
         scenario = telemetry.get("scenario", "unknown")
-        step = telemetry.get("step", -1)
+        step = int(telemetry.get("step", -1))
 
         if scenario == "sign_left":
-            return {
-                "available": True,
-                "action": "turn_left",
-                "confidence": 0.92,
-                "reason": "Mock semantic sign indicates turn left.",
-                "source": "mock_vlm",
-                "frame_id": step,
-            }
+            return self._action(
+                action="turn_left",
+                confidence=0.92,
+                reason="Mock semantic sign indicates turn left.",
+                frame_id=step,
+            )
 
         if scenario == "sign_right":
-            return {
-                "available": True,
-                "action": "turn_right",
-                "confidence": 0.92,
-                "reason": "Mock semantic sign indicates turn right.",
-                "source": "mock_vlm",
-                "frame_id": step,
-            }
+            return self._action(
+                action="turn_right",
+                confidence=0.92,
+                reason="Mock semantic sign indicates turn right.",
+                frame_id=step,
+            )
 
         if scenario == "puzzle":
-            return {
-                "available": True,
-                "action": "turn_left",
-                "confidence": 0.88,
-                "reason": "Mock puzzle solution selects the left path.",
-                "source": "mock_vlm",
-                "frame_id": step,
-            }
+            return self._action(
+                action="turn_left",
+                confidence=0.88,
+                reason="Mock puzzle solution selects the left path.",
+                frame_id=step,
+            )
+
+        # Backward-compatible old demo behavior.
+        if 10 <= step < 20:
+            return self._action(
+                action="turn_left",
+                confidence=0.92,
+                reason="Mock semantic demo window indicates turn left.",
+                frame_id=step,
+            )
 
         return self._no_action("mock_semantic_no_action")
+
+    def _action(
+        self,
+        action: str,
+        confidence: float,
+        reason: str,
+        frame_id: int,
+    ) -> dict[str, Any]:
+        return {
+            "available": True,
+            "action": action,
+            "confidence": confidence,
+            "reason": reason,
+            "source": "mock_vlm",
+            "frame_id": frame_id,
+        }
 
     def _no_action(self, reason: str) -> dict[str, Any]:
         return {

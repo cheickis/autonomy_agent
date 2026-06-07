@@ -20,23 +20,10 @@ class MockAdapter:
     """
     Mock simulator adapter.
 
-    This adapter simulates the official hackathon simulator API shape:
-
-        get_frame()
-        get_telemetry()
-        send_command(throttle, steering, brake)
-        get_mission_status()
-
-    The scenario sequence can be driven from YAML config:
-
-        mock:
-          scenario_duration_steps: 20
-          scenarios:
-            - go
-            - sign_left
-            - obstacle
-            - sign_right
-            - stop
+    Supports:
+    - YAML-driven scenarios
+    - old 150-step mission completion behavior
+    - max_speed config used by existing tests
     """
 
     def __init__(self, config: dict[str, Any] | None = None):
@@ -53,14 +40,24 @@ class MockAdapter:
         if not self.scenarios:
             self.scenarios = DEFAULT_SCENARIOS
 
+        self.max_speed = float(mock_config.get("max_speed", 1.0))
+
         self.step = 0
+        self.command_count = 0
+
         self.last_command = {
             "throttle": 0.0,
             "steering": 0.0,
             "brake": 0.0,
         }
 
-        self.max_steps = self.scenario_duration_steps * len(self.scenarios)
+        # Keep old behavior: default mission completes after 150 commands.
+        self.max_steps = int(
+            mock_config.get(
+                "max_steps",
+                self.scenario_duration_steps * len(self.scenarios),
+            )
+        )
 
     def _current_scenario(self) -> str:
         scenario_index = self.step // self.scenario_duration_steps
@@ -68,23 +65,7 @@ class MockAdapter:
         return str(self.scenarios[scenario_index])
 
     def _scenario_to_cue(self, scenario: str) -> str:
-        """
-        Convert mock scenario names into perception-style cues.
-
-        Basic cues:
-            go, left, right, obstacle, stop
-
-        Semantic demo cues:
-            sign_left, sign_right, puzzle
-
-        For semantic scenarios, the fast perception layer should see a semantic cue
-        like "sign" or "puzzle", while the background reasoner can interpret the
-        scenario-specific meaning.
-        """
-        if scenario == "sign_left":
-            return "sign"
-
-        if scenario == "sign_right":
+        if scenario in {"sign_left", "sign_right"}:
             return "sign"
 
         if scenario == "puzzle":
@@ -93,36 +74,23 @@ class MockAdapter:
         return scenario
 
     def get_frame(self) -> np.ndarray:
-        """
-        Return a synthetic RGB frame.
-
-        The frame content is simple on purpose. The current VLMReasoner is still
-        a stub, so the useful scenario information is passed through frame_info
-        and telemetry/logging rather than real image understanding.
-        """
         scenario = self._current_scenario()
 
         frame = np.zeros((240, 320, 3), dtype=np.uint8)
 
-        # Add simple visual brightness changes so saved frames are not identical.
-        if scenario == "go":
-            frame[:, :, :] = 40
-        elif scenario == "left":
-            frame[:, :, :] = 70
-        elif scenario == "right":
-            frame[:, :, :] = 100
-        elif scenario == "obstacle":
-            frame[:, :, :] = 130
-        elif scenario == "stop":
-            frame[:, :, :] = 160
-        elif scenario == "sign_left":
-            frame[:, :, :] = 190
-        elif scenario == "sign_right":
-            frame[:, :, :] = 210
-        elif scenario == "puzzle":
-            frame[:, :, :] = 230
-        else:
-            frame[:, :, :] = 20
+        brightness_by_scenario = {
+            "go": 40,
+            "left": 70,
+            "right": 100,
+            "obstacle": 130,
+            "stop": 160,
+            "sign_left": 190,
+            "sign_right": 210,
+            "puzzle": 230,
+        }
+
+        brightness = brightness_by_scenario.get(scenario, 20)
+        frame[:, :, :] = brightness
 
         return frame
 
@@ -138,8 +106,6 @@ class MockAdapter:
             "last_command": dict(self.last_command),
         }
 
-        self.step += 1
-
         return telemetry
 
     def send_command(
@@ -154,8 +120,11 @@ class MockAdapter:
             "brake": float(brake),
         }
 
+        self.command_count += 1
+        self.step += 1
+
     def get_mission_status(self) -> dict[str, Any]:
-        active = self.step < self.max_steps
+        active = self.command_count < self.max_steps
 
         return {
             "active": active,
@@ -168,4 +137,10 @@ class MockAdapter:
         if scenario in {"stop", "obstacle"}:
             return 0.0
 
-        return 1.0
+        throttle = float(self.last_command.get("throttle", 0.0))
+        brake = float(self.last_command.get("brake", 0.0))
+
+        if brake > 0.0:
+            return 0.0
+
+        return min(self.max_speed, max(0.0, throttle * self.max_speed))
