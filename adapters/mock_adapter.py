@@ -1,0 +1,93 @@
+import numpy as np
+
+from adapters.base import SimulatorAdapter
+
+
+class MockAdapter(SimulatorAdapter):
+    """
+    Simple mock simulator.
+
+    It generates fake frames and fake telemetry.
+    For now, the frame is just a NumPy array with simple scenario metadata.
+    """
+
+    def __init__(self) -> None:
+        self.step = 0
+        self.speed = 0.0
+        self.heading = 0.0
+        self.x = 0.0
+        self.y = 0.0
+        self.last_command = {
+            "throttle": 0.0,
+            "steering": 0.0,
+            "brake": 0.0,
+        }
+
+    def get_frame(self) -> np.ndarray:
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        scenario = self._current_scenario()
+
+        if scenario == "go":
+            frame[:, :, 1] = 120  # green-ish
+        elif scenario == "left":
+            frame[:, :320, 2] = 180  # red on left half
+        elif scenario == "right":
+            frame[:, 320:, 2] = 180  # red on right half
+        elif scenario == "stop":
+            frame[:, :, 2] = 255  # red frame
+        elif scenario == "obstacle":
+            frame[180:300, 260:380, :] = 255  # white block
+
+        return frame
+
+    def get_telemetry(self) -> dict:
+        return {
+            "step": self.step,
+            "speed": self.speed,
+            "heading": self.heading,
+            "position": {
+                "x": self.x,
+                "y": self.y,
+            },
+            "scenario": self._current_scenario(),
+            "last_command": self.last_command,
+        }
+
+    def send_command(self, throttle: float, steering: float, brake: float) -> None:
+        throttle = self._clamp(throttle, 0.0, 1.0)
+        steering = self._clamp(steering, -1.0, 1.0)
+        brake = self._clamp(brake, 0.0, 1.0)
+
+        self.last_command = {
+            "throttle": throttle,
+            "steering": steering,
+            "brake": brake,
+        }
+
+        self.speed += throttle * 0.10
+        self.speed -= brake * 0.25
+        self.speed = self._clamp(self.speed, 0.0, 5.0)
+
+        self.heading += steering * 0.05
+        self.x += self.speed * 0.1
+        self.y += steering * 0.02
+
+        self.step += 1
+
+    def _current_scenario(self) -> str:
+        phase = (self.step // 30) % 5
+
+        scenarios = [
+            "go",
+            "left",
+            "right",
+            "obstacle",
+            "stop",
+        ]
+
+        return scenarios[phase]
+
+    @staticmethod
+    def _clamp(value: float, low: float, high: float) -> float:
+        return max(low, min(high, value))

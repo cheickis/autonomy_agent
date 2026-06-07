@@ -1,0 +1,39 @@
+from agent.controller import compute_command
+from agent.logger import EventLogger
+from agent.perception import analyze_frame
+from agent.state_machine import update_state
+
+
+def run_agent(adapter, steps: int = 150) -> None:
+    logger = EventLogger()
+
+    for _ in range(steps):
+        frame = adapter.get_frame()
+        telemetry = adapter.get_telemetry()
+
+        perception = analyze_frame(frame)
+        state_info = update_state(perception, telemetry)
+        command = compute_command(state_info)
+
+        adapter.send_command(
+            throttle=command["throttle"],
+            steering=command["steering"],
+            brake=command["brake"],
+        )
+
+        event = {
+            "telemetry": telemetry,
+            "perception": perception,
+            "state": state_info,
+            "command": command,
+        }
+
+        logger.log(event)
+
+        print(
+            f"step={telemetry['step']:03d} "
+            f"scenario={telemetry['scenario']:<8} "
+            f"cue={perception['cue']:<8} "
+            f"state={state_info['state']:<15} "
+            f"cmd={command}"
+        )

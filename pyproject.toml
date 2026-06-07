@@ -1,0 +1,32 @@
+[project]
+name = "autonomy-agent"
+version = "0.1.0"
+description = "Comms-denied autonomy agent: gated perception -> reasoning -> control loop"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dashboard = [
+    "streamlit",
+    "pandas",
+]
+
+vlm = [
+    "transformers",
+    "accelerate",
+    "pillow",
+    "torch",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+package = false
