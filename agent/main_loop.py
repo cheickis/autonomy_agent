@@ -1,11 +1,11 @@
 from agent.controller import compute_command
-from agent.logger import EventLogger
+from agent.logger import AgentLogger
 from agent.perception import analyze_frame
 from agent.state_machine import update_state
 
 
 def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
-    logger = EventLogger()
+    logger = AgentLogger()
 
     for _ in range(steps):
         mission_status = adapter.get_mission_status()
@@ -45,9 +45,9 @@ def run_agent(adapter, steps: int = 150, config: dict | None = None) -> None:
         logger.log(event)
 
         print(
-            f"step={telemetry['step']:03d} "
-            f"scenario={telemetry['scenario']:<8} "
-            f"cue={perception['cue']:<8} "
-            f"state={state_info['state']:<15} "
+            f"step={telemetry.get('step', -1):03d} "
+            f"scenario={telemetry.get('scenario', 'unknown'):<8} "
+            f"cue={perception.get('cue', 'unknown'):<8} "
+            f"state={state_info.get('state', 'unknown'):<15} "
             f"cmd={command}"
         )
