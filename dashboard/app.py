@@ -71,6 +71,16 @@ def flatten_step(row: dict[str, Any]) -> dict[str, Any]:
     mission_status = row.get("mission_status", {}) or {}
     frame_info = row.get("frame_info", {}) or {}
     telemetry = row.get("telemetry", {}) or {}
+    arbitration = row.get("arbitration", {}) or {}
+    mission_context = row.get("mission_context", {}) or {}
+    mission_memory = row.get("mission_memory", {}) or {}
+
+    reasoning_observations = (
+        row.get("reasoning_observations")
+        or arbitration.get("reasoning_observations")
+        or latest_reasoning.get("observations")
+        or []
+    )
 
     return {
         "timestamp": row.get("timestamp"),
@@ -80,21 +90,73 @@ def flatten_step(row: dict[str, Any]) -> dict[str, Any]:
         "cue": perception.get("cue"),
         "perception_confidence": perception.get("confidence"),
         "raw_state": row.get("raw_state"),
-        "final_state": row.get("state"),
+        "final_state": row.get("state") or row.get("final_state"),
         "reasoning_submitted": reasoning.get("submitted"),
         "reasoning_used": row.get("reasoning_used"),
         "arbitration_reason": row.get("arbitration_reason"),
-        "reasoning_action": latest_reasoning.get("action"),
-        "reasoning_confidence": latest_reasoning.get("confidence"),
+        "reasoning_action": (
+            row.get("reasoning_action")
+            or arbitration.get("reasoning_action")
+            or latest_reasoning.get("action")
+        ),
+        "reasoning_confidence": (
+            row.get("reasoning_confidence")
+            or arbitration.get("reasoning_confidence")
+            or latest_reasoning.get("confidence")
+        ),
         "reasoning_available": latest_reasoning.get("available"),
-        "reasoning_reason": latest_reasoning.get("reason"),
-        "reasoning_source": latest_reasoning.get("source"),
-        "reasoning_frame_id": latest_reasoning.get("frame_id"),
-        "reasoning_age_steps": latest_reasoning.get("age_steps"),
+        "reasoning_reason": (
+            row.get("reasoning_reason")
+            or arbitration.get("reasoning_reason")
+            or latest_reasoning.get("reason")
+        ),
+        "reasoning_source": (
+            row.get("reasoning_source")
+            or arbitration.get("reasoning_source")
+            or latest_reasoning.get("source")
+        ),
+        "reasoning_frame_id": (
+            row.get("reasoning_frame_id")
+            or arbitration.get("reasoning_frame_id")
+            or latest_reasoning.get("frame_id")
+        ),
+        "reasoning_age_steps": (
+            row.get("reasoning_age_steps")
+            or arbitration.get("reasoning_age_steps")
+            or latest_reasoning.get("age_steps")
+        ),
+        "reasoning_puzzle_type": (
+            row.get("reasoning_puzzle_type")
+            or arbitration.get("reasoning_puzzle_type")
+            or latest_reasoning.get("puzzle_type")
+        ),
+        "reasoning_risk": (
+            row.get("reasoning_risk")
+            or arbitration.get("reasoning_risk")
+            or latest_reasoning.get("risk")
+        ),
+        "reasoning_observations": reasoning_observations,
+        "mission_phase": (
+            row.get("mission_phase")
+            or mission_context.get("mission_phase")
+            or mission_memory.get("mission_phase")
+        ),
+        "last_instruction": mission_context.get("last_instruction")
+        or mission_memory.get("last_instruction"),
+        "last_puzzle_type": mission_context.get("last_puzzle_type")
+        or mission_memory.get("last_puzzle_type"),
+        "last_safety_event": mission_context.get("last_safety_event")
+        or mission_memory.get("last_safety_event"),
+        "turn_count": mission_context.get("turn_count"),
+        "stops_seen": mission_context.get("stops_seen")
+        or mission_memory.get("stops_seen"),
+        "obstacles_seen": mission_context.get("obstacles_seen")
+        or mission_memory.get("obstacles_seen"),
+        "decision_explanation": row.get("decision_explanation"),
         "throttle": command.get("throttle"),
         "steering": command.get("steering"),
         "brake": command.get("brake"),
-        "frame_path": frame_info.get("path"),
+        "frame_path": frame_info.get("path") or row.get("frame_path"),
         "mission_active": mission_status.get("active"),
         "mission_completed": mission_status.get("completed"),
         "mission_failed": mission_status.get("failed"),
@@ -120,12 +182,30 @@ def build_dataframe(rows: list[dict[str, Any]]) -> pd.DataFrame:
     return df
 
 
+def safe_columns(df: pd.DataFrame, cols: list[str]) -> list[str]:
+    return [col for col in cols if col in df.columns]
+
+
+def format_observations(value: Any) -> str:
+    if value is None:
+        return ""
+
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+
+    return str(value)
+
+
 def describe_decision(row: pd.Series) -> str:
+    if row.get("decision_explanation"):
+        return str(row.get("decision_explanation"))
+
     step = row.get("step", "unknown")
     raw_state = row.get("raw_state", "unknown")
     final_state = row.get("final_state", "unknown")
     cue = row.get("cue", "unknown")
     scenario = row.get("scenario", "unknown")
+    mission_phase = row.get("mission_phase", "unknown")
     reasoning_used = bool(row.get("reasoning_used", False))
     arbitration_reason = row.get("arbitration_reason", "unknown")
 
@@ -133,13 +213,17 @@ def describe_decision(row: pd.Series) -> str:
     reasoning_confidence = row.get("reasoning_confidence")
     reasoning_reason = row.get("reasoning_reason")
     reasoning_age = row.get("reasoning_age_steps")
+    puzzle_type = row.get("reasoning_puzzle_type")
+    risk = row.get("reasoning_risk")
+    observations = format_observations(row.get("reasoning_observations"))
 
     throttle = row.get("throttle")
     steering = row.get("steering")
     brake = row.get("brake")
 
     lines = [
-        f"At step **{step}**, the mock scenario was **{scenario}** and the fast perception cue was **{cue}**.",
+        f"At step **{step}**, the scenario was **{scenario}** and the fast perception cue was **{cue}**.",
+        f"The mission phase was **{mission_phase}**.",
         f"The fast state machine proposed **{raw_state}**.",
     ]
 
@@ -148,6 +232,15 @@ def describe_decision(row: pd.Series) -> str:
             f"The background reasoner proposed **{reasoning_action}** "
             f"with confidence **{reasoning_confidence}**."
         )
+
+        if puzzle_type:
+            lines.append(f"Puzzle type: **{puzzle_type}**.")
+
+        if risk:
+            lines.append(f"Risk level: **{risk}**.")
+
+        if observations:
+            lines.append(f"Reasoning observations: **{observations}**.")
 
         if reasoning_age is not None:
             lines.append(f"The reasoning result age was **{reasoning_age} step(s)**.")
@@ -174,12 +267,13 @@ def describe_decision(row: pd.Series) -> str:
 def show_latest_metrics(df: pd.DataFrame) -> None:
     latest = df.iloc[-1]
 
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
 
     col1.metric("Latest Step", latest.get("step", "N/A"))
     col2.metric("Scenario", str(latest.get("scenario", "N/A")))
-    col3.metric("Final State", str(latest.get("final_state", "N/A")))
-    col4.metric("Reasoning Used", str(latest.get("reasoning_used", False)))
+    col3.metric("Mission Phase", str(latest.get("mission_phase", "N/A")))
+    col4.metric("Final State", str(latest.get("final_state", "N/A")))
+    col5.metric("Reasoning Used", str(latest.get("reasoning_used", False)))
 
 
 def show_mission_tab(df: pd.DataFrame) -> None:
@@ -191,28 +285,50 @@ def show_mission_tab(df: pd.DataFrame) -> None:
 
     latest = df.iloc[-1]
 
-    st.write("Mission status")
+    col1, col2 = st.columns(2)
 
-    mission_data = {
-        "active": latest.get("mission_active"),
-        "completed": latest.get("mission_completed"),
-        "failed": latest.get("mission_failed"),
-        "reason": latest.get("mission_reason"),
-    }
+    with col1:
+        st.write("Mission status")
+        mission_data = {
+            "active": latest.get("mission_active"),
+            "completed": latest.get("mission_completed"),
+            "failed": latest.get("mission_failed"),
+            "reason": latest.get("mission_reason"),
+        }
+        st.json(mission_data)
 
-    st.json(mission_data)
+    with col2:
+        st.write("Mission memory summary")
+        memory_data = {
+            "mission_phase": latest.get("mission_phase"),
+            "last_instruction": latest.get("last_instruction"),
+            "last_puzzle_type": latest.get("last_puzzle_type"),
+            "last_safety_event": latest.get("last_safety_event"),
+            "turn_count": latest.get("turn_count"),
+            "stops_seen": latest.get("stops_seen"),
+            "obstacles_seen": latest.get("obstacles_seen"),
+        }
+        st.json(memory_data)
 
-    st.write("Scenario timeline")
+    st.divider()
 
-    timeline_cols = [
-        "step",
-        "scenario",
-        "cue",
-        "raw_state",
-        "final_state",
-        "reasoning_used",
-        "arbitration_reason",
-    ]
+    st.write("Scenario and mission-phase timeline")
+
+    timeline_cols = safe_columns(
+        df,
+        [
+            "step",
+            "scenario",
+            "cue",
+            "mission_phase",
+            "raw_state",
+            "final_state",
+            "reasoning_used",
+            "arbitration_reason",
+            "last_instruction",
+            "last_safety_event",
+        ],
+    )
 
     st.dataframe(
         df[timeline_cols],
@@ -224,16 +340,20 @@ def show_mission_tab(df: pd.DataFrame) -> None:
 def show_states_tab(df: pd.DataFrame) -> None:
     st.subheader("State Transitions")
 
-    cols = [
-        "step",
-        "scenario",
-        "cue",
-        "perception_confidence",
-        "raw_state",
-        "final_state",
-        "reasoning_used",
-        "arbitration_reason",
-    ]
+    cols = safe_columns(
+        df,
+        [
+            "step",
+            "scenario",
+            "cue",
+            "mission_phase",
+            "perception_confidence",
+            "raw_state",
+            "final_state",
+            "reasoning_used",
+            "arbitration_reason",
+        ],
+    )
 
     st.dataframe(
         df[cols],
@@ -241,31 +361,51 @@ def show_states_tab(df: pd.DataFrame) -> None:
         hide_index=True,
     )
 
-    st.write("Final state counts")
-    st.bar_chart(df["final_state"].value_counts())
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.write("Final state counts")
+        st.bar_chart(df["final_state"].value_counts())
+
+    with col2:
+        if "mission_phase" in df.columns:
+            st.write("Mission phase counts")
+            st.bar_chart(df["mission_phase"].value_counts())
 
 
 def show_reasoning_tab(df: pd.DataFrame) -> None:
     st.subheader("Reasoning and Arbitration")
 
-    cols = [
-        "step",
-        "scenario",
-        "cue",
-        "reasoning_submitted",
-        "reasoning_available",
-        "reasoning_used",
-        "reasoning_action",
-        "reasoning_confidence",
-        "reasoning_age_steps",
-        "arbitration_reason",
-        "reasoning_reason",
-    ]
+    cols = safe_columns(
+        df,
+        [
+            "step",
+            "scenario",
+            "cue",
+            "mission_phase",
+            "reasoning_submitted",
+            "reasoning_available",
+            "reasoning_used",
+            "reasoning_action",
+            "reasoning_confidence",
+            "reasoning_puzzle_type",
+            "reasoning_risk",
+            "reasoning_age_steps",
+            "arbitration_reason",
+            "reasoning_reason",
+            "reasoning_observations",
+        ],
+    )
 
-    available_cols = [col for col in cols if col in df.columns]
+    display_df = df[cols].copy()
+
+    if "reasoning_observations" in display_df.columns:
+        display_df["reasoning_observations"] = display_df[
+            "reasoning_observations"
+        ].apply(format_observations)
 
     st.dataframe(
-        df[available_cols],
+        display_df,
         use_container_width=True,
         hide_index=True,
     )
@@ -278,18 +418,26 @@ def show_reasoning_tab(df: pd.DataFrame) -> None:
 
     st.line_chart(chart_df)
 
+    if "reasoning_puzzle_type" in df.columns:
+        st.write("Puzzle type counts")
+        st.bar_chart(df["reasoning_puzzle_type"].dropna().value_counts())
+
 
 def show_commands_tab(df: pd.DataFrame) -> None:
     st.subheader("Commands")
 
-    cols = [
-        "step",
-        "scenario",
-        "final_state",
-        "throttle",
-        "steering",
-        "brake",
-    ]
+    cols = safe_columns(
+        df,
+        [
+            "step",
+            "scenario",
+            "mission_phase",
+            "final_state",
+            "throttle",
+            "steering",
+            "brake",
+        ],
+    )
 
     st.dataframe(
         df[cols],
@@ -305,6 +453,10 @@ def show_commands_tab(df: pd.DataFrame) -> None:
 
 def show_frames_tab(df: pd.DataFrame) -> None:
     st.subheader("Frame Viewer")
+
+    if "frame_path" not in df.columns:
+        st.info("No frame_path column found in the log.")
+        return
 
     rows_with_frames = df[df["frame_path"].notna()].copy()
 
@@ -323,15 +475,36 @@ def show_frames_tab(df: pd.DataFrame) -> None:
     selected_row = rows_with_frames[rows_with_frames["step"] == selected_step].iloc[0]
     frame_path = selected_row.get("frame_path")
 
-    st.write(describe_decision(selected_row))
+    st.markdown(describe_decision(selected_row))
 
-    if frame_path:
-        path = Path(str(frame_path))
+    st.divider()
 
-        if path.exists():
-            st.image(str(path), caption=f"Frame at step {selected_step}")
-        else:
-            st.warning(f"Frame path does not exist: {frame_path}")
+    col1, col2 = st.columns([2, 1])
+
+    with col1:
+        if frame_path:
+            path = Path(str(frame_path))
+
+            if path.exists():
+                st.image(str(path), caption=f"Frame at step {selected_step}")
+            else:
+                st.warning(f"Frame path does not exist: {frame_path}")
+
+    with col2:
+        st.write("Step summary")
+        st.json(
+            {
+                "step": selected_row.get("step"),
+                "scenario": selected_row.get("scenario"),
+                "cue": selected_row.get("cue"),
+                "mission_phase": selected_row.get("mission_phase"),
+                "raw_state": selected_row.get("raw_state"),
+                "final_state": selected_row.get("final_state"),
+                "arbitration_reason": selected_row.get("arbitration_reason"),
+                "reasoning_puzzle_type": selected_row.get("reasoning_puzzle_type"),
+                "reasoning_risk": selected_row.get("reasoning_risk"),
+            }
+        )
 
 
 def show_explanation_tab(df: pd.DataFrame) -> None:
@@ -356,8 +529,41 @@ def show_explanation_tab(df: pd.DataFrame) -> None:
 
     st.divider()
 
-    st.write("Raw selected row")
+    col1, col2 = st.columns(2)
 
+    with col1:
+        st.write("Mission context")
+        st.json(
+            {
+                "mission_phase": selected_row.get("mission_phase"),
+                "last_instruction": selected_row.get("last_instruction"),
+                "last_puzzle_type": selected_row.get("last_puzzle_type"),
+                "last_safety_event": selected_row.get("last_safety_event"),
+                "turn_count": selected_row.get("turn_count"),
+                "stops_seen": selected_row.get("stops_seen"),
+                "obstacles_seen": selected_row.get("obstacles_seen"),
+            }
+        )
+
+    with col2:
+        st.write("Reasoning context")
+        st.json(
+            {
+                "reasoning_used": selected_row.get("reasoning_used"),
+                "reasoning_action": selected_row.get("reasoning_action"),
+                "reasoning_confidence": selected_row.get("reasoning_confidence"),
+                "reasoning_puzzle_type": selected_row.get("reasoning_puzzle_type"),
+                "reasoning_risk": selected_row.get("reasoning_risk"),
+                "reasoning_age_steps": selected_row.get("reasoning_age_steps"),
+                "arbitration_reason": selected_row.get("arbitration_reason"),
+                "reasoning_reason": selected_row.get("reasoning_reason"),
+                "reasoning_observations": selected_row.get("reasoning_observations"),
+            }
+        )
+
+    st.divider()
+
+    st.write("Raw selected row")
     st.json(selected_row.dropna().to_dict())
 
 
@@ -390,6 +596,8 @@ def main() -> None:
             format_func=lambda p: p.name,
             index=0,
         )
+
+        st.caption(f"Selected: {selected_log}")
 
         auto_refresh = st.checkbox("Auto-refresh", value=False)
 
