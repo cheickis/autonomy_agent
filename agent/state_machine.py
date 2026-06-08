@@ -27,10 +27,21 @@ def update_state(
 
     Unknown / unmapped cues fall back to "safe_slow", which is also what the
     gated reasoner is expected to resolve.
+
+    Uses defensive .get() access so a single malformed perception/telemetry
+    packet from a real adapter cannot crash the control loop.
     """
-    cue = perception["cue"]
-    confidence = perception["confidence"]
-    speed = telemetry["speed"]
+    cue = perception.get("cue", "unknown")
+
+    try:
+        confidence = float(perception.get("confidence", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+
+    try:
+        speed = float(telemetry.get("speed", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        speed = 0.0
 
     perception_config: dict[str, Any] = (config or {}).get("perception", {}) or {}
     min_confidence = perception_config.get("min_confidence", 0.5)

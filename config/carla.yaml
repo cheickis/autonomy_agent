@@ -1,0 +1,89 @@
+agent:
+  name: autonomy_agent_carla
+  loop_hz: 20
+
+perception:
+  min_confidence: 0.5
+  backend: cv
+  cv:
+    min_blob_fraction: 0.02
+    obstacle_brightness: 50
+    obstacle_distance_m: 8.0      # depth threshold (metres) for "obstacle ahead"
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: llava-hf/llava-1.5-7b-hf
+  base_url: http://localhost:8000/v1
+  api_key: token-abc123
+  min_confidence: 0.7
+  semantic_cues:
+    - puzzle
+    - sign
+    - unknown
+  request_timeout_seconds: 8
+  max_output_tokens: 200
+
+arbitration:
+  min_reasoning_confidence: 0.75
+  max_reasoning_age_steps: 40     # tune to measured VLM latency * loop_hz
+  reasoning_pending_state: safe_slow
+
+controller:
+  drive_forward:
+    throttle: 0.5
+    steering: 0.0
+    brake: 0.0
+  safe_slow:
+    throttle: 0.1
+    steering: 0.0
+    brake: 0.2
+  turn_left:
+    throttle: 0.3
+    steering: -0.6
+    brake: 0.0
+  turn_right:
+    throttle: 0.3
+    steering: 0.6
+    brake: 0.0
+  avoid_obstacle:
+    throttle: 0.0
+    steering: 0.0
+    brake: 0.8
+  stop:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
+  emergency_stop:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
+  unknown:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+carla:
+  host: 127.0.0.1
+  port: 2000
+  timeout_seconds: 10
+  synchronous: true
+  fixed_delta_seconds: 0.05       # 20 Hz; match the CARLA server timestep
+  image_width: 640
+  image_height: 480
+  fov: 90
+  vehicle_filter: vehicle.tesla.model3
+  spawn_index: 0
+  use_depth: true
+  max_steps: 1000

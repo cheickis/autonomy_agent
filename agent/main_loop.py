@@ -19,27 +19,17 @@ from agent.state_machine import update_state
 
 
 def _state_name(state: Any) -> str:
-    """
-    Normalize state objects into a simple state name for printing/logging.
-    """
     if isinstance(state, dict):
         return str(state.get("state", "unknown"))
-
     if isinstance(state, str):
         return state
-
     return "unknown"
 
 
 def _arbitration_info(state: dict[str, Any]) -> dict[str, Any]:
-    """
-    Extract arbitration metadata from the state dictionary.
-    """
     arbitration = state.get("arbitration", {})
-
     if isinstance(arbitration, dict):
         return arbitration
-
     return {}
 
 
@@ -54,7 +44,7 @@ def run_agent(
     frame_logger = FrameLogger()
     mission_memory = MissionMemory()
 
-    # One perception instance for the whole run, so the CV backend can keep its
+    # One perception instance for the whole run so the CV backend can keep its
     # frame-differencing state across steps.
     perceptor = Perception(config)
 
@@ -93,12 +83,18 @@ def run_agent(
             frame = adapter.get_frame()
             telemetry = adapter.get_telemetry()
 
+            # Depth is optional: only adapters that have a depth camera expose it.
+            # It is fed to perception for the fast-loop obstacle/proximity check,
+            # never logged raw (it is a large array) and never sent to the VLM.
+            depth = adapter.get_depth() if hasattr(adapter, "get_depth") else None
+
             step = int(telemetry.get("step", 0))
             scenario = telemetry.get("scenario", "unknown")
 
             perception = perceptor.analyze(
                 frame=frame,
                 telemetry=telemetry,
+                depth=depth,
             )
 
             cue = perception.get("cue", "unknown")
@@ -111,8 +107,6 @@ def run_agent(
 
             raw_state_name = _state_name(raw_state_dict)
 
-            # Did perception ask for reasoning this step? Used both to submit the
-            # frame and to tell arbitration to hold while we wait for a result.
             reasoning_requested = should_call_reasoner(
                 perception=perception,
                 telemetry=telemetry,
@@ -193,6 +187,15 @@ def run_agent(
             arbitration_reason = arbitration.get("reason", "unknown")
             mission_phase = mission_context.get("mission_phase", "unknown")
 
+            # Compact, JSON-safe depth summary for the dashboard (never the array).
+            depth_min = None
+            if depth is not None:
+                try:
+                    valid = depth[depth > 0.1]
+                    depth_min = float(valid.min()) if valid.size else None
+                except Exception:
+                    depth_min = None
+
             print(
                 f"step={step:03d} "
                 f"scenario={scenario:<10} "
@@ -215,6 +218,7 @@ def run_agent(
                     "frame_path": str(frame_path) if frame_path else None,
                     "telemetry": telemetry,
                     "perception": perception,
+                    "depth_min_m": depth_min,
                     "reasoning": {
                         "submitted": reasoning_submitted,
                         "requested": reasoning_requested,
@@ -249,3 +253,11 @@ def run_agent(
 
     finally:
         reasoning_worker.stop()
+
+        # Adapters that hold real resources (CARLA actors, sync-mode settings)
+        # expose close(); call it so we don't leave actors in the sim.
+        if hasattr(adapter, "close"):
+            try:
+                adapter.close()
+            except Exception as exc:
+                print(f"[main_loop] adapter close failed: {exc!r}")

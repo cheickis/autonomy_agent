@@ -25,8 +25,7 @@ class MockPerception:
     """
     Telemetry-driven perception used to test the full autonomy loop without a
     real vision model. The cue is read from telemetry (the mock writes the
-    "answer" there). This is for development only; it cannot work on a real sim
-    that does not hand you the answer in telemetry.
+    "answer" there). Development only; cannot work on a real sim.
     """
 
     def __init__(self, config: dict[str, Any] | None = None):
@@ -36,6 +35,7 @@ class MockPerception:
         self,
         frame: Any,
         telemetry: dict[str, Any] | None = None,
+        depth: Any = None,
     ) -> dict[str, Any]:
         telemetry = telemetry or {}
 
@@ -55,17 +55,17 @@ class CVPerception:
     """
     Baseline computer-vision perception for REAL frames (CARLA or hackathon sim).
 
-    Intentionally simple and tunable. This is a working starting point so you
-    can validate the full real-frame pipeline end to end before event day, not a
-    final model. Expect to replace or extend the heuristics once you see
-    CHALLENGE.md and the actual visual vocabulary.
+    Fast-loop only. Its job is geometry and gating, not semantics:
+      - obstacle / proximity detection (prefers depth when available)
+      - color-blob cue detection
+      - low-confidence "unknown" when it cannot classify, which trips the VLM gate
 
-    Input: a normalized BGR uint8 frame (see agent/frame_utils.normalize_frame).
-    Output: {cue, confidence, scenario, backend}.
+    Input:
+      frame: normalized BGR uint8 (see agent/frame_utils.normalize_frame)
+      depth: optional HxW float array of metres (e.g. from a depth camera)
 
-    Design intent: when the heuristics cannot confidently classify a frame, it
-    returns cue="unknown" with low confidence. That deliberately trips the gated
-    VLM reasoner: "I cannot tell, ask the reasoner."
+    This is a tunable baseline to validate the real-frame pipeline, not a final
+    perception system. The VLM handles semantic puzzle interpretation.
     """
 
     def __init__(self, config: dict[str, Any] | None = None):
@@ -75,6 +75,7 @@ class CVPerception:
 
         self.min_blob_fraction = float(cv_config.get("min_blob_fraction", 0.02))
         self.obstacle_brightness = float(cv_config.get("obstacle_brightness", 50.0))
+        self.obstacle_distance_m = float(cv_config.get("obstacle_distance_m", 8.0))
         self.color_to_cue: dict[str, str] = dict(
             cv_config.get(
                 "color_to_cue",
@@ -93,6 +94,7 @@ class CVPerception:
         self,
         frame: Any,
         telemetry: dict[str, Any] | None = None,
+        depth: Any = None,
     ) -> dict[str, Any]:
         telemetry = telemetry or {}
         scenario = telemetry.get("scenario", "unknown")
@@ -113,14 +115,14 @@ class CVPerception:
             motion = float(np.mean(cv2.absdiff(gray, self._prev_gray))) / 255.0
         self._prev_gray = gray
 
-        # Obstacle heuristic: a dark region filling the lower-center of the view.
-        height, width = gray.shape
-        roi = gray[int(height * 0.5):, int(width * 0.25):int(width * 0.75)]
-        roi_brightness = float(np.mean(roi)) if roi.size else 255.0
+        # Obstacle: prefer metric depth (reliable). Fall back to a crude
+        # brightness heuristic only when no depth is available.
+        is_obstacle, obstacle_confidence = self._depth_obstacle(depth)
+        if not is_obstacle and depth is None:
+            is_obstacle, obstacle_confidence = self._brightness_obstacle(gray, motion)
 
-        if roi_brightness < self.obstacle_brightness:
-            confidence = float(min(0.95, 0.6 + motion))
-            return self._result("obstacle", confidence, scenario)
+        if is_obstacle:
+            return self._result("obstacle", obstacle_confidence, scenario)
 
         # Color-blob detection: largest strong color blob maps to a cue.
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -142,6 +144,43 @@ class CVPerception:
 
         # Nothing confident -> low-confidence unknown -> trips the VLM gate.
         return self._result("unknown", 0.3, scenario)
+
+    def _depth_obstacle(self, depth: Any) -> tuple[bool, float]:
+        """Nearest object in the lower-center region, in metres."""
+        if not isinstance(depth, np.ndarray) or depth.size == 0:
+            return False, 0.0
+
+        height, width = depth.shape[:2]
+        roi = depth[int(height * 0.4):, int(width * 0.30):int(width * 0.70)]
+        if roi.size == 0:
+            return False, 0.0
+
+        valid = roi[roi > 0.1]  # drop invalid/zero returns
+        if valid.size == 0:
+            return False, 0.0
+
+        nearest = float(np.percentile(valid, 5))
+        if nearest < self.obstacle_distance_m:
+            closeness = (self.obstacle_distance_m - nearest) / self.obstacle_distance_m
+            confidence = float(min(0.98, 0.7 + 0.28 * max(0.0, closeness)))
+            return True, confidence
+
+        return False, 0.0
+
+    def _brightness_obstacle(
+        self,
+        gray: np.ndarray,
+        motion: float,
+    ) -> tuple[bool, float]:
+        """Fallback when no depth: a dark mass filling the lower-center view."""
+        height, width = gray.shape
+        roi = gray[int(height * 0.5):, int(width * 0.25):int(width * 0.75)]
+        roi_brightness = float(np.mean(roi)) if roi.size else 255.0
+
+        if roi_brightness < self.obstacle_brightness:
+            return True, float(min(0.95, 0.6 + motion))
+
+        return False, 0.0
 
     def _result(
         self,
@@ -188,9 +227,9 @@ class Perception:
 
         perception:
           backend: mock   # telemetry-driven, development only
-          backend: cv     # real CV on BGR frames (CARLA / hackathon)
+          backend: cv     # real CV on BGR frames (+ optional depth)
 
-    Hold a single instance across the run so the CV backend can keep
+    Hold a single instance across the run so the CV backend keeps its
     frame-differencing state.
     """
 
@@ -207,20 +246,20 @@ class Perception:
         self,
         frame: Any,
         telemetry: dict[str, Any] | None = None,
+        depth: Any = None,
     ) -> dict[str, Any]:
-        return self.backend.analyze(frame=frame, telemetry=telemetry)
+        return self.backend.analyze(frame=frame, telemetry=telemetry, depth=depth)
 
 
 def analyze_frame(
     frame: Any,
     telemetry: dict[str, Any] | None = None,
     config: dict[str, Any] | None = None,
+    depth: Any = None,
 ) -> dict[str, Any]:
     """
-    Backward-compatible stateless wrapper.
-
-    Fine for the mock backend. For the CV backend prefer a persistent
-    Perception(config) instance, since a fresh instance per call loses the
-    frame-differencing history.
+    Backward-compatible stateless wrapper. Fine for the mock backend; for the CV
+    backend prefer a persistent Perception(config) instance so frame-diff state
+    is retained.
     """
-    return Perception(config).analyze(frame=frame, telemetry=telemetry)
+    return Perception(config).analyze(frame=frame, telemetry=telemetry, depth=depth)
