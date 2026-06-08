@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+import altair as alt
+import cv2
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -14,6 +16,21 @@ import streamlit as st
 
 LOG_DIR = Path("logs")
 FRAME_DIR = Path("logs/frames")
+
+
+# ---- brand palette (mission-control / sensor HUD) -----------------------
+# Reserved so the vehicle-signal semantics never clash with brand chrome.
+BRAND = "#38BDF8"        # cyan: brand accent + VLM reasoning
+GO_GREEN = "#34D399"     # throttle / drive / fast-state
+BRAKE_RED = "#F87171"    # brake / stop / obstacle / safety
+HOLD_AMBER = "#FBBF24"   # holding for reasoning / caution / step marker
+STEER_BLUE = "#60A5FA"   # steering
+
+SIGNAL_COLORS = {
+    "throttle": GO_GREEN,
+    "steering": STEER_BLUE,
+    "brake": BRAKE_RED,
+}
 
 
 def find_latest_log_file(log_dir: Path = LOG_DIR) -> Path | None:
@@ -51,10 +68,6 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def is_missing(value: Any) -> bool:
-    """
-    True for None, NaN, pandas NA, and numpy NaN.
-    Safe for lists/dicts without raising pandas ambiguity errors.
-    """
     if value is None:
         return True
 
@@ -71,13 +84,6 @@ def is_missing(value: Any) -> bool:
 
 
 def coalesce(*values: Any, default: Any = None) -> Any:
-    """
-    Return the first value that is not missing.
-
-    Important: this keeps valid False and 0 values.
-    Do not replace this with `or`, because `False or x` and `0 or x`
-    would incorrectly skip valid dashboard values.
-    """
     for value in values:
         if not is_missing(value):
             return value
@@ -86,16 +92,7 @@ def coalesce(*values: Any, default: Any = None) -> Any:
 
 
 def clean_for_json(value: Any) -> Any:
-    """
-    Convert pandas/numpy values into normal JSON-friendly Python values.
-
-    This fixes dashboard artifacts such as:
-    - np.int64(38)
-    - np.True_
-    - np.False_
-    - NaN
-    - NULL
-    """
+    """Convert pandas/numpy values into normal JSON-friendly Python values."""
     if value is None:
         return None
 
@@ -158,41 +155,6 @@ def get_nested(data: dict[str, Any], path: str, default: Any = None) -> Any:
     return current
 
 
-def infer_puzzle_type(
-    *,
-    scenario: Any,
-    cue: Any,
-    raw_state: Any,
-    final_state: Any,
-    reasoning_action: Any,
-    existing: Any,
-) -> Any:
-    if not is_missing(existing):
-        return existing
-
-    scenario_text = str(scenario or "").lower()
-    cue_text = str(cue or "").lower()
-    raw_text = str(raw_state or "").lower()
-    final_text = str(final_state or "").lower()
-    action_text = str(reasoning_action or "").lower()
-
-    combined = " ".join([scenario_text, cue_text, raw_text, final_text, action_text])
-
-    if "left" in combined or "right" in combined or action_text in {"turn_left", "turn_right"}:
-        return "direction_sign"
-
-    if "obstacle" in combined or action_text == "avoid_obstacle":
-        return "obstacle"
-
-    if "stop" in combined or action_text == "stop":
-        return "stop_sign"
-
-    if cue_text in {"puzzle", "sign", "unknown"}:
-        return "unknown_visual_puzzle"
-
-    return None
-
-
 def phase_label(value: Any) -> Any:
     mapping = {
         "following_visual_instruction": "visual_follow",
@@ -250,19 +212,12 @@ def flatten_step(row: dict[str, Any]) -> dict[str, Any]:
     raw_state = row.get("raw_state")
     final_state = coalesce(row.get("state"), row.get("final_state"))
 
+    # puzzle_type now flows through from the reasoner (ReasoningState preserves
+    # it), so we read it straight from the log. No dashboard-side inference.
     reasoning_puzzle_type = coalesce(
         row.get("reasoning_puzzle_type"),
         arbitration.get("reasoning_puzzle_type"),
         latest_reasoning.get("puzzle_type"),
-    )
-
-    reasoning_puzzle_type = infer_puzzle_type(
-        scenario=telemetry.get("scenario"),
-        cue=perception.get("cue"),
-        raw_state=raw_state,
-        final_state=final_state,
-        reasoning_action=reasoning_action,
-        existing=reasoning_puzzle_type,
     )
 
     mission_phase = coalesce(
@@ -281,6 +236,7 @@ def flatten_step(row: dict[str, Any]) -> dict[str, Any]:
         "raw_state": raw_state,
         "final_state": final_state,
         "reasoning_submitted": reasoning.get("submitted"),
+        "reasoning_requested": reasoning.get("requested"),
         "reasoning_used": row.get("reasoning_used"),
         "arbitration_reason": row.get("arbitration_reason"),
         "reasoning_action": reasoning_action,
@@ -341,6 +297,7 @@ def flatten_step(row: dict[str, Any]) -> dict[str, Any]:
         "throttle": command.get("throttle"),
         "steering": command.get("steering"),
         "brake": command.get("brake"),
+        "depth_min_m": row.get("depth_min_m"),
         "frame_path": coalesce(frame_info.get("path"), row.get("frame_path")),
         "mission_active": mission_status.get("active"),
         "mission_completed": mission_status.get("completed"),
@@ -355,7 +312,7 @@ def build_dataframe(rows: list[dict[str, Any]]) -> pd.DataFrame:
     step_rows = [
         flatten_step(row)
         for row in rows
-        if row.get("event_type") in {"agent_step", "step", None}
+        if row.get("event_type") in {"agent_step", "step"}
     ]
 
     if not step_rows:
@@ -451,6 +408,159 @@ def describe_decision(row: pd.Series) -> str:
     return "\n\n".join(lines)
 
 
+# ---- visual helpers ------------------------------------------------------
+
+def _hex_to_bgr(hex_color: str) -> tuple[int, int, int]:
+    h = hex_color.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return (b, g, r)
+
+
+def decision_accent(row: pd.Series) -> tuple[str, str]:
+    """Map a step to (accent_hex, label) describing who made the decision."""
+    reason = str(coalesce(row.get("arbitration_reason"), default="")).lower()
+    final_state = str(coalesce(row.get("final_state"), default="")).lower()
+    reasoning_used = bool(row.get("reasoning_used"))
+
+    if final_state in {"stop", "emergency_stop", "avoid_obstacle"} or reason == "safety_state_has_priority":
+        return BRAKE_RED, "SAFETY PRIORITY"
+    if reason.startswith("holding_for_reasoning"):
+        return HOLD_AMBER, "HOLDING FOR REASONING"
+    if reasoning_used or reason == "reasoning_override":
+        return BRAND, "VLM REASONING"
+    return GO_GREEN, "FAST STATE"
+
+
+def annotate_frame(
+    frame_path: Path | None,
+    row: pd.Series,
+    width: int = 640,
+    height: int = 480,
+) -> np.ndarray:
+    """
+    Draw the decision (perception cue, reasoning, final state, command) onto the
+    frame. Falls back to a dark canvas if no frame image exists, so the replay
+    always shows the decision card. Returns a BGR image for st.image(channels="BGR").
+    """
+    img: np.ndarray | None = None
+    if frame_path is not None:
+        loaded = cv2.imread(str(frame_path))
+        if loaded is not None:
+            img = loaded
+
+    if img is None:
+        img = np.full((height, width, 3), 18, dtype=np.uint8)
+
+    h, w = img.shape[:2]
+    accent_hex, accent_label = decision_accent(row)
+    accent = _hex_to_bgr(accent_hex)
+
+    band_h = max(132, int(h * 0.34))
+    overlay = img.copy()
+    cv2.rectangle(overlay, (0, 0), (w, band_h), (16, 20, 28), -1)
+    img = cv2.addWeighted(overlay, 0.62, img, 0.38, 0)
+    cv2.rectangle(img, (0, 0), (w, 6), accent, -1)
+
+    step = clean_for_json(row.get("step"))
+    cue = clean_for_json(row.get("cue"))
+    conf = clean_for_json(row.get("perception_confidence"))
+    action = clean_for_json(row.get("reasoning_action"))
+    puzzle = clean_for_json(row.get("reasoning_puzzle_type"))
+    final_state = clean_for_json(row.get("final_state"))
+    throttle = clean_for_json(row.get("throttle"))
+    steering = clean_for_json(row.get("steering"))
+    brake = clean_for_json(row.get("brake"))
+
+    conf_txt = f"{conf:.2f}" if isinstance(conf, (int, float)) else str(conf)
+    white = (224, 230, 236)
+
+    lines = [
+        (f"STEP {step}    {accent_label}", accent),
+        (f"perception:  {cue}  ({conf_txt})", white),
+        (f"reasoning:  {action or '-'}    puzzle:  {puzzle or '-'}", white),
+        (f"decision:  {final_state}", accent),
+        (f"cmd   t={throttle}   s={steering}   b={brake}", (196, 202, 210)),
+    ]
+
+    y = 32
+    for text, color in lines:
+        cv2.putText(img, text, (14, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(img, text, (14, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 1, cv2.LINE_AA)
+        y += 26
+
+    return img
+
+
+def command_chart(df: pd.DataFrame, selected_step: Any = None) -> alt.LayerChart:
+    cols = [c for c in ["throttle", "steering", "brake"] if c in df.columns]
+    long = df[["step"] + cols].melt("step", var_name="signal", value_name="value")
+
+    scale = alt.Scale(domain=cols, range=[SIGNAL_COLORS[c] for c in cols])
+    line = (
+        alt.Chart(long)
+        .mark_line()
+        .encode(
+            x=alt.X("step:Q", title="step"),
+            y=alt.Y("value:Q", title="command"),
+            color=alt.Color("signal:N", scale=scale, legend=alt.Legend(title=None, orient="top")),
+            tooltip=["step", "signal", "value"],
+        )
+    )
+
+    layers: list[Any] = [line]
+    if selected_step is not None:
+        rule = (
+            alt.Chart(pd.DataFrame({"step": [selected_step]}))
+            .mark_rule(color=HOLD_AMBER, strokeDash=[4, 3])
+            .encode(x="step:Q")
+        )
+        layers.append(rule)
+
+    return alt.layer(*layers).properties(height=240)
+
+
+# ---- tabs ---------------------------------------------------------------
+
+def show_scorecard(df: pd.DataFrame) -> None:
+    total = len(df)
+
+    if "reasoning_used" in df.columns:
+        used = int(df["reasoning_used"].fillna(False).astype(bool).sum())
+    else:
+        used = 0
+
+    reasons = (
+        df["arbitration_reason"].astype(str)
+        if "arbitration_reason" in df.columns
+        else pd.Series([], dtype=str)
+    )
+    safety = int((reasons == "safety_state_has_priority").sum())
+    override = int((reasons == "reasoning_override").sum())
+    held = int(reasons.str.startswith("holding_for_reasoning").sum())
+    fast = max(0, total - override - held - safety)
+
+    latest = df.iloc[-1]
+    stops = clean_for_json(latest.get("stops_seen")) or 0
+    turns = clean_for_json(latest.get("turn_count")) or 0
+    obstacles = clean_for_json(latest.get("obstacles_seen")) or 0
+    pct = (100.0 * used / total) if total else 0.0
+
+    c = st.columns(6)
+    c[0].metric("Steps", total)
+    c[1].metric("Reasoning used", used, f"{pct:.0f}% of steps", delta_color="off")
+    c[2].metric("Safety priority", safety)
+    c[3].metric("Stops", stops)
+    c[4].metric("Turns", turns)
+    c[5].metric("Obstacles", obstacles)
+
+    st.caption(
+        f"Arbitration   ·   VLM override: {override}"
+        f"   ·   held for reasoning: {held}"
+        f"   ·   safety priority: {safety}"
+        f"   ·   fast state: {fast}"
+    )
+
+
 def show_latest_metrics(df: pd.DataFrame) -> None:
     latest = df.iloc[-1]
 
@@ -461,266 +571,6 @@ def show_latest_metrics(df: pd.DataFrame) -> None:
     col3.metric("Mission Phase", str(clean_for_json(latest.get("mission_phase", "N/A"))))
     col4.metric("Final State", str(clean_for_json(latest.get("final_state", "N/A"))))
     col5.metric("Reasoning Used", str(clean_for_json(latest.get("reasoning_used", False))))
-
-
-
-def apply_sidebar_filters(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Add presentation-friendly filters without changing the source log.
-    """
-    filtered = df.copy()
-
-    st.sidebar.divider()
-    st.sidebar.header("Filters")
-
-    if "scenario" in filtered.columns:
-        scenarios = sorted(
-            str(value)
-            for value in filtered["scenario"].dropna().unique().tolist()
-        )
-        selected_scenarios = st.sidebar.multiselect(
-            "Scenario",
-            options=scenarios,
-            default=scenarios,
-        )
-
-        if selected_scenarios:
-            filtered = filtered[
-                filtered["scenario"].astype(str).isin(selected_scenarios)
-            ]
-
-    if "mission_phase" in filtered.columns:
-        phases = sorted(
-            str(value)
-            for value in filtered["mission_phase"].dropna().unique().tolist()
-        )
-        selected_phases = st.sidebar.multiselect(
-            "Mission phase",
-            options=phases,
-            default=phases,
-        )
-
-        if selected_phases:
-            filtered = filtered[
-                filtered["mission_phase"].astype(str).isin(selected_phases)
-            ]
-
-    event_focus = st.sidebar.selectbox(
-        "Event focus",
-        options=[
-            "All steps",
-            "Reasoning used only",
-            "Safety overrides only",
-            "Turns only",
-            "Stops only",
-            "Obstacle avoidance only",
-        ],
-        index=0,
-    )
-
-    if event_focus == "Reasoning used only" and "reasoning_used" in filtered.columns:
-        filtered = filtered[filtered["reasoning_used"].fillna(False).astype(bool)]
-
-    elif event_focus == "Safety overrides only" and "arbitration_reason" in filtered.columns:
-        filtered = filtered[
-            filtered["arbitration_reason"].astype(str) == "safety_state_has_priority"
-        ]
-
-    elif event_focus == "Turns only" and "final_state" in filtered.columns:
-        filtered = filtered[
-            filtered["final_state"].astype(str).isin(["turn_left", "turn_right"])
-        ]
-
-    elif event_focus == "Stops only" and "final_state" in filtered.columns:
-        filtered = filtered[
-            filtered["final_state"].astype(str).isin(["stop", "emergency_stop"])
-        ]
-
-    elif event_focus == "Obstacle avoidance only" and "final_state" in filtered.columns:
-        filtered = filtered[filtered["final_state"].astype(str) == "avoid_obstacle"]
-
-    return filtered.reset_index(drop=True)
-
-
-def count_true(series: pd.Series) -> int:
-    if series.empty:
-        return 0
-
-    return int(series.fillna(False).astype(bool).sum())
-
-
-def count_state(df: pd.DataFrame, states: set[str]) -> int:
-    if "final_state" not in df.columns or df.empty:
-        return 0
-
-    return int(df["final_state"].astype(str).isin(states).sum())
-
-
-def count_arbitration_reason(df: pd.DataFrame, reason: str) -> int:
-    if "arbitration_reason" not in df.columns or df.empty:
-        return 0
-
-    return int((df["arbitration_reason"].astype(str) == reason).sum())
-
-
-def show_run_summary(df: pd.DataFrame) -> None:
-    st.subheader("Run Summary")
-
-    total_steps = len(df)
-    reasoning_submissions = (
-        count_true(df["reasoning_submitted"])
-        if "reasoning_submitted" in df.columns
-        else 0
-    )
-    reasoning_used = (
-        count_true(df["reasoning_used"])
-        if "reasoning_used" in df.columns
-        else 0
-    )
-    safety_priority = count_arbitration_reason(df, "safety_state_has_priority")
-    stop_steps = count_state(df, {"stop", "emergency_stop"})
-    obstacle_steps = count_state(df, {"avoid_obstacle"})
-
-    col1, col2, col3, col4, col5, col6 = st.columns(6)
-    col1.metric("Steps", total_steps)
-    col2.metric("Reasoning Submitted", reasoning_submissions)
-    col3.metric("Reasoning Used", reasoning_used)
-    col4.metric("Safety Priority", safety_priority)
-    col5.metric("Stop Steps", stop_steps)
-    col6.metric("Obstacle Steps", obstacle_steps)
-
-    if total_steps > 0:
-        reasoning_rate = reasoning_used / total_steps
-        safety_rate = safety_priority / total_steps
-
-        col_a, col_b = st.columns(2)
-
-        with col_a:
-            st.write("Reasoning override rate")
-            st.progress(min(max(reasoning_rate, 0.0), 1.0))
-            st.caption(f"{reasoning_rate:.1%} of filtered steps used reasoning.")
-
-        with col_b:
-            st.write("Safety priority rate")
-            st.progress(min(max(safety_rate, 0.0), 1.0))
-            st.caption(f"{safety_rate:.1%} of filtered steps used safety priority.")
-
-
-def build_event_timeline(df: pd.DataFrame) -> pd.DataFrame:
-    event_rows: list[dict[str, Any]] = []
-
-    for _, row in df.iterrows():
-        step = row.get("step")
-        scenario = row.get("scenario")
-        phase = row.get("mission_phase")
-        final_state = row.get("final_state")
-        arbitration_reason = row.get("arbitration_reason")
-        explanation = row.get("decision_explanation")
-
-        events: list[str] = []
-
-        if bool(row.get("reasoning_used", False)):
-            action = row.get("reasoning_action")
-            puzzle_type = row.get("reasoning_puzzle_type")
-            events.append(f"reasoning_override:{puzzle_type}:{action}")
-
-        if arbitration_reason == "safety_state_has_priority":
-            events.append("safety_priority")
-
-        if final_state in {"stop", "emergency_stop"}:
-            events.append("stop")
-
-        if final_state == "avoid_obstacle":
-            events.append("obstacle_avoidance")
-
-        if final_state in {"turn_left", "turn_right"}:
-            events.append(f"turn:{final_state}")
-
-        if not events:
-            events.append("normal_navigation")
-
-        for event in events:
-            event_rows.append(
-                {
-                    "step": step,
-                    "scenario": scenario,
-                    "mission_phase": phase,
-                    "event": event,
-                    "final_state": final_state,
-                    "arbitration_reason": arbitration_reason,
-                    "decision_explanation": explanation,
-                }
-            )
-
-    return pd.DataFrame(event_rows)
-
-
-def show_timeline_tab(df: pd.DataFrame) -> None:
-    st.subheader("Mission Timeline")
-
-    show_run_summary(df)
-
-    st.divider()
-
-    timeline_df = build_event_timeline(df)
-
-    if timeline_df.empty:
-        st.info("No timeline events available.")
-        return
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.write("Event counts")
-        st.bar_chart(timeline_df["event"].value_counts())
-
-    with col2:
-        st.write("Scenario counts")
-        if "scenario" in df.columns:
-            st.bar_chart(df["scenario"].dropna().value_counts())
-
-    st.divider()
-
-    st.write("Event timeline table")
-
-    table_cols = [
-        "step",
-        "scenario",
-        "mission_phase",
-        "event",
-        "final_state",
-        "arbitration_reason",
-        "decision_explanation",
-    ]
-
-    st.dataframe(
-        clean_dataframe_for_display(timeline_df[table_cols]),
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    csv_data = timeline_df[table_cols].to_csv(index=False).encode("utf-8")
-    st.download_button(
-        label="Export filtered timeline as CSV",
-        data=csv_data,
-        file_name="autonomy_agent_timeline.csv",
-        mime="text/csv",
-    )
-
-    st.divider()
-
-    step_values = df["step"].dropna().tolist()
-
-    if step_values:
-        selected_step = st.select_slider(
-            "Inspect timeline step",
-            options=step_values,
-            value=step_values[-1],
-            key="timeline_step_slider",
-        )
-
-        selected_row = df[df["step"] == selected_step].iloc[0]
-        st.markdown(describe_decision(selected_row))
 
 
 def show_mission_tab(df: pd.DataFrame) -> None:
@@ -830,6 +680,7 @@ def show_reasoning_tab(df: pd.DataFrame) -> None:
             "scenario",
             "cue",
             "mission_phase",
+            "reasoning_requested",
             "reasoning_submitted",
             "reasoning_available",
             "reasoning_used",
@@ -861,15 +712,19 @@ def show_reasoning_tab(df: pd.DataFrame) -> None:
 
     chart_df = df[["step", "reasoning_used"]].copy()
     chart_df["reasoning_used"] = chart_df["reasoning_used"].fillna(False).astype(int)
-    chart_df = chart_df.set_index("step")
-
-    st.line_chart(chart_df)
+    used_chart = (
+        alt.Chart(chart_df)
+        .mark_area(opacity=0.6, color=BRAND)
+        .encode(x="step:Q", y=alt.Y("reasoning_used:Q", title="reasoning used"))
+        .properties(height=180)
+    )
+    st.altair_chart(used_chart, use_container_width=True)
 
     if "reasoning_puzzle_type" in df.columns:
         puzzle_counts = df["reasoning_puzzle_type"].dropna().value_counts()
 
         if puzzle_counts.empty:
-            st.info("No puzzle types found in this log yet.")
+            st.info("No puzzle types recorded in this log yet.")
         else:
             st.write("Puzzle type counts")
             st.bar_chart(puzzle_counts)
@@ -897,10 +752,7 @@ def show_commands_tab(df: pd.DataFrame) -> None:
         hide_index=True,
     )
 
-    command_chart = df[["step", "throttle", "steering", "brake"]].copy()
-    command_chart = command_chart.set_index("step")
-
-    st.line_chart(command_chart)
+    st.altair_chart(command_chart(df), use_container_width=True)
 
 
 def resolve_frame_path(frame_path: Any) -> Path | None:
@@ -912,8 +764,6 @@ def resolve_frame_path(frame_path: Any) -> Path | None:
     if path.exists():
         return path
 
-    # Logs normally store relative paths such as logs/frames/frame_000099.jpg.
-    # This fallback is useful if the dashboard is launched from a different cwd.
     alt_path = Path.cwd() / path
     if alt_path.exists():
         return alt_path
@@ -925,63 +775,45 @@ def resolve_frame_path(frame_path: Any) -> Path | None:
     return path
 
 
-def show_frames_tab(df: pd.DataFrame) -> None:
-    st.subheader("Frame Viewer")
+def show_replay_tab(df: pd.DataFrame) -> None:
+    st.subheader("Decision Replay")
 
-    if "frame_path" not in df.columns:
-        st.info("No frame_path column found in the log.")
+    if "step" not in df.columns:
+        st.info("No step data available.")
         return
 
-    rows_with_frames = df[df["frame_path"].notna()].copy()
-
-    if rows_with_frames.empty:
-        st.info("No frame paths found in the log.")
+    step_values = df["step"].dropna().tolist()
+    if not step_values:
+        st.info("No step data available.")
         return
-
-    step_values = rows_with_frames["step"].dropna().tolist()
 
     selected_step = st.select_slider(
-        "Select step",
+        "Step",
         options=step_values,
         value=step_values[-1],
+        key="replay_step_slider",
     )
 
-    selected_row = rows_with_frames[rows_with_frames["step"] == selected_step].iloc[0]
-    frame_path = resolve_frame_path(selected_row.get("frame_path"))
+    row = df[df["step"] == selected_step].iloc[0]
 
-    st.markdown(describe_decision(selected_row))
-
-    st.divider()
-
-    col1, col2 = st.columns([2, 1])
+    col1, col2 = st.columns([3, 2])
 
     with col1:
-        if frame_path and frame_path.exists():
-            st.image(str(frame_path), caption=f"Frame at step {selected_step}")
-        else:
-            st.warning(f"Frame path does not exist: {selected_row.get('frame_path')}")
+        frame_path = resolve_frame_path(row.get("frame_path"))
+        usable = frame_path if (frame_path and frame_path.exists()) else None
+        annotated = annotate_frame(usable, row)
+        st.image(annotated, channels="BGR", use_container_width=True)
+        if usable is None:
+            st.caption("No saved frame for this step; showing the decision card only.")
 
     with col2:
-        st.write("Step summary")
-        st.json(
-            clean_for_json(
-                {
-                    "step": selected_row.get("step"),
-                    "scenario": selected_row.get("scenario"),
-                    "cue": selected_row.get("cue"),
-                    "mission_phase": selected_row.get("mission_phase"),
-                    "raw_state": selected_row.get("raw_state"),
-                    "final_state": selected_row.get("final_state"),
-                    "arbitration_reason": selected_row.get("arbitration_reason"),
-                    "reasoning_puzzle_type": selected_row.get("reasoning_puzzle_type"),
-                    "reasoning_risk": selected_row.get("reasoning_risk"),
-                }
-            )
-        )
+        st.markdown(describe_decision(row))
+
+    st.altair_chart(command_chart(df, selected_step), use_container_width=True)
 
 
 def show_explanation_tab(df: pd.DataFrame) -> None:
-    st.subheader("Decision Explanation")
+    st.subheader("Decision Detail")
 
     step_values = df["step"].dropna().tolist()
 
@@ -1076,11 +908,6 @@ def main() -> None:
 
         st.caption(f"Selected: {selected_log}")
 
-        auto_refresh = st.checkbox("Auto-refresh", value=False)
-
-        if auto_refresh:
-            st.write("Refresh the browser or rerun Streamlit to update.")
-
     rows = load_jsonl(selected_log)
     df = build_dataframe(rows)
 
@@ -1088,52 +915,44 @@ def main() -> None:
         st.warning("The selected log file has no agent step rows.")
         return
 
-    filtered_df = apply_sidebar_filters(df)
-
-    if filtered_df.empty:
-        st.warning("No rows match the selected filters.")
-        return
+    show_scorecard(df)
+    st.divider()
 
     (
         tab_mission,
-        tab_timeline,
         tab_states,
         tab_reasoning,
         tab_commands,
-        tab_frames,
-        tab_explain,
+        tab_replay,
+        tab_detail,
     ) = st.tabs(
         [
             "Mission",
-            "Timeline",
             "States",
             "Reasoning",
             "Commands",
-            "Frames",
-            "Decision Explanation",
+            "Replay",
+            "Decision Detail",
         ]
     )
 
     with tab_mission:
-        show_mission_tab(filtered_df)
-
-    with tab_timeline:
-        show_timeline_tab(filtered_df)
+        show_mission_tab(df)
 
     with tab_states:
-        show_states_tab(filtered_df)
+        show_states_tab(df)
 
     with tab_reasoning:
-        show_reasoning_tab(filtered_df)
+        show_reasoning_tab(df)
 
     with tab_commands:
-        show_commands_tab(filtered_df)
+        show_commands_tab(df)
 
-    with tab_frames:
-        show_frames_tab(filtered_df)
+    with tab_replay:
+        show_replay_tab(df)
 
-    with tab_explain:
-        show_explanation_tab(filtered_df)
+    with tab_detail:
+        show_explanation_tab(df)
 
 
 if __name__ == "__main__":

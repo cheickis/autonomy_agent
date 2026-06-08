@@ -1,0 +1,149 @@
+# config/training_sim.yaml
+
+perception:
+  # Use cv for vision-only practice.
+  # Use mock only if training_sim.expose_answer_to_mock is true.
+  backend: mock
+  min_confidence: 0.60
+
+  cue_to_state:
+    stop: stop
+    obstacle: avoid_obstacle
+    left: turn_left
+    right: turn_right
+    go: drive_forward
+
+  cv:
+    # Depth obstacle threshold for the generated depth image.
+    obstacle_distance_m: 5.0
+
+    # Color blob detector. Visual puzzle signs are mostly black/white so they
+    # should fall through to unknown and trigger the reasoner.
+    min_blob_fraction: 0.03
+    obstacle_brightness: 45.0
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+
+reasoning:
+  enabled: true
+
+  # Start with mock for pipeline testing. Later switch to vllm.
+  provider: mock
+
+  # The gate should call reasoning on low-confidence unknown/sign/puzzle cues.
+  min_confidence: 0.70
+  semantic_cues:
+    - unknown
+    - sign
+    - puzzle
+
+  # For the training sim, leave this false unless you want mock telemetry hints.
+  mock_semantic_demo: false
+
+arbitration:
+  min_reasoning_confidence: 0.70
+  max_reasoning_age_steps: 12
+  reasoning_pending_state: safe_slow
+
+controller:
+  commands:
+    drive_forward:
+      throttle: 0.45
+      steering: 0.0
+      brake: 0.0
+
+    safe_slow:
+      throttle: 0.10
+      steering: 0.0
+      brake: 0.2
+
+    turn_left:
+      throttle: 0.25
+      steering: -0.55
+      brake: 0.0
+
+    turn_right:
+      throttle: 0.25
+      steering: 0.55
+      brake: 0.0
+
+    avoid_obstacle:
+      throttle: 0.0
+      steering: 0.55
+      brake: 0.35
+
+    stop:
+      throttle: 0.0
+      steering: 0.0
+      brake: 1.0
+
+    emergency_stop:
+      throttle: 0.0
+      steering: 0.0
+      brake: 1.0
+
+training_sim:
+  image_width: 640
+  image_height: 480
+  use_depth: true
+  max_total_steps: 1500
+
+  # false = vision-only; true = telemetry reveals answer for mock-only testing.
+  expose_answer_to_mock: true
+
+  # Keep false while developing. Set true if you want wrong commands to fail hard.
+  failure_on_wrong_command: false
+  max_wrong_commands_per_scene: 60
+
+  scenes:
+    - name: start_corridor
+      type: drive
+      instruction: Proceed forward
+      expected_action: drive_forward
+      duration_steps: 50
+      success_steps: 5
+
+    - name: left_arrow
+      type: direction_sign
+      instruction: LEFT
+      expected_action: turn_left
+      duration_steps: 70
+      success_steps: 5
+
+    - name: blocked_path
+      type: blocked_path
+      instruction: Obstacle ahead
+      expected_action: avoid_obstacle
+      duration_steps: 60
+      success_steps: 5
+
+    - name: right_text
+      type: text_instruction
+      instruction: TURN RIGHT
+      expected_action: turn_right
+      duration_steps: 70
+      success_steps: 5
+
+    - name: green_marker
+      type: color_marker
+      instruction: GREEN MEANS GO
+      expected_action: drive_forward
+      duration_steps: 50
+      success_steps: 5
+
+    - name: triangle_choice
+      type: shape_marker
+      instruction: TRIANGLE = LEFT
+      expected_action: turn_left
+      duration_steps: 70
+      success_steps: 5
+
+    - name: final_stop
+      type: stop
+      instruction: STOP
+      expected_action: stop
+      duration_steps: 50
+      success_steps: 5
