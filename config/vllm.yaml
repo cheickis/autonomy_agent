@@ -1,0 +1,87 @@
+agent:
+  name: autonomy_agent
+  loop_hz: 10
+
+perception:
+  min_confidence: 0.5
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: llava-hf/llava-1.5-7b-hf
+  base_url: http://localhost:8000/v1
+  api_key: token-abc123
+  min_confidence: 0.7
+  semantic_cues:
+    - puzzle
+    - sign
+    - unknown
+  request_timeout_seconds: 8
+  max_output_tokens: 200
+
+arbitration:
+  min_reasoning_confidence: 0.75
+  max_reasoning_age_steps: 3
+
+controller:
+  drive_forward:
+    throttle: 0.5
+    steering: 0.0
+    brake: 0.0
+
+  safe_slow:
+    throttle: 0.1
+    steering: 0.0
+    brake: 0.2
+
+  turn_left:
+    throttle: 0.3
+    steering: -0.6
+    brake: 0.0
+
+  turn_right:
+    throttle: 0.3
+    steering: 0.6
+    brake: 0.0
+
+  avoid_obstacle:
+    throttle: 0.0
+    steering: 0.0
+    brake: 0.8
+
+  stop:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
+
+  emergency_stop:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
+
+  unknown:
+    throttle: 0.0
+    steering: 0.0
+    brake: 1.0
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+hackathon:
+  use_real_api: false
+  max_steps: 150
+  image_width: 640
+  image_height: 480
+  assume_rgb: false
+
+mock:
+  scenario_duration_steps: 20
+  scenarios:
+    - go
+    - sign_left
+    - obstacle
+    - sign_right
+    - stop
