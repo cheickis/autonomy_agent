@@ -8,6 +8,8 @@ from agent.arbitration import arbitrate_state
 from agent.controller import compute_command
 from agent.frame_logger import FrameLogger
 from agent.logger import AgentLogger
+from agent.mission_memory import MissionMemory
+from agent.mission_planner import build_mission_context, explain_decision
 from agent.perception import analyze_frame
 from agent.reasoner import VLMReasoner
 from agent.reasoning_gate import should_call_reasoner
@@ -50,6 +52,7 @@ def run_agent(
 
     logger = AgentLogger()
     frame_logger = FrameLogger()
+    mission_memory = MissionMemory()
 
     reasoning_config = config.get("reasoning", {}) or {}
     reasoning_enabled = bool(reasoning_config.get("enabled", False))
@@ -78,6 +81,7 @@ def run_agent(
                     {
                         "event_type": "mission_stopped",
                         "mission_status": mission_status,
+                        "mission_context": mission_memory.snapshot(),
                     }
                 )
                 break
@@ -139,6 +143,29 @@ def run_agent(
             final_state_name = _state_name(final_state_dict)
             arbitration = _arbitration_info(final_state_dict)
 
+            mission_memory.update(
+                step=step,
+                raw_state=raw_state_name,
+                final_state=final_state_name,
+                telemetry=telemetry,
+                perception=perception,
+                reasoning=latest_reasoning,
+                arbitration=arbitration,
+            )
+
+            mission_context = build_mission_context(
+                mission_memory,
+                telemetry=telemetry,
+                perception=perception,
+            )
+
+            decision_explanation = explain_decision(
+                raw_state=raw_state_name,
+                final_state=final_state_name,
+                arbitration=arbitration,
+                mission_context=mission_context,
+            )
+
             command = compute_command(
                 state=final_state_dict,
                 config=config,
@@ -157,11 +184,13 @@ def run_agent(
 
             reasoning_used = bool(arbitration.get("used_reasoning", False))
             arbitration_reason = arbitration.get("reason", "unknown")
+            mission_phase = mission_context.get("mission_phase", "unknown")
 
             print(
                 f"step={step:03d} "
                 f"scenario={scenario:<10} "
                 f"cue={cue:<8} "
+                f"phase={mission_phase:<28} "
                 f"raw_state={raw_state_name:<16} "
                 f"final_state={final_state_name:<16} "
                 f"reasoning_used={reasoning_used} "
@@ -194,6 +223,18 @@ def run_agent(
                     "reasoning_confidence": arbitration.get("reasoning_confidence"),
                     "reasoning_frame_id": arbitration.get("reasoning_frame_id"),
                     "reasoning_age_steps": arbitration.get("reasoning_age_steps"),
+                    "reasoning_source": arbitration.get("reasoning_source"),
+                    "reasoning_reason": arbitration.get("reasoning_reason"),
+                    "reasoning_puzzle_type": arbitration.get("reasoning_puzzle_type"),
+                    "reasoning_risk": arbitration.get("reasoning_risk"),
+                    "reasoning_observations": arbitration.get(
+                        "reasoning_observations",
+                        [],
+                    ),
+                    "mission_context": mission_context,
+                    "mission_memory": mission_memory.snapshot(),
+                    "mission_phase": mission_phase,
+                    "decision_explanation": decision_explanation,
                     "command": command,
                 }
             )
