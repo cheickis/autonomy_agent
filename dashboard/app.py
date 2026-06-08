@@ -463,6 +463,266 @@ def show_latest_metrics(df: pd.DataFrame) -> None:
     col5.metric("Reasoning Used", str(clean_for_json(latest.get("reasoning_used", False))))
 
 
+
+def apply_sidebar_filters(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add presentation-friendly filters without changing the source log.
+    """
+    filtered = df.copy()
+
+    st.sidebar.divider()
+    st.sidebar.header("Filters")
+
+    if "scenario" in filtered.columns:
+        scenarios = sorted(
+            str(value)
+            for value in filtered["scenario"].dropna().unique().tolist()
+        )
+        selected_scenarios = st.sidebar.multiselect(
+            "Scenario",
+            options=scenarios,
+            default=scenarios,
+        )
+
+        if selected_scenarios:
+            filtered = filtered[
+                filtered["scenario"].astype(str).isin(selected_scenarios)
+            ]
+
+    if "mission_phase" in filtered.columns:
+        phases = sorted(
+            str(value)
+            for value in filtered["mission_phase"].dropna().unique().tolist()
+        )
+        selected_phases = st.sidebar.multiselect(
+            "Mission phase",
+            options=phases,
+            default=phases,
+        )
+
+        if selected_phases:
+            filtered = filtered[
+                filtered["mission_phase"].astype(str).isin(selected_phases)
+            ]
+
+    event_focus = st.sidebar.selectbox(
+        "Event focus",
+        options=[
+            "All steps",
+            "Reasoning used only",
+            "Safety overrides only",
+            "Turns only",
+            "Stops only",
+            "Obstacle avoidance only",
+        ],
+        index=0,
+    )
+
+    if event_focus == "Reasoning used only" and "reasoning_used" in filtered.columns:
+        filtered = filtered[filtered["reasoning_used"].fillna(False).astype(bool)]
+
+    elif event_focus == "Safety overrides only" and "arbitration_reason" in filtered.columns:
+        filtered = filtered[
+            filtered["arbitration_reason"].astype(str) == "safety_state_has_priority"
+        ]
+
+    elif event_focus == "Turns only" and "final_state" in filtered.columns:
+        filtered = filtered[
+            filtered["final_state"].astype(str).isin(["turn_left", "turn_right"])
+        ]
+
+    elif event_focus == "Stops only" and "final_state" in filtered.columns:
+        filtered = filtered[
+            filtered["final_state"].astype(str).isin(["stop", "emergency_stop"])
+        ]
+
+    elif event_focus == "Obstacle avoidance only" and "final_state" in filtered.columns:
+        filtered = filtered[filtered["final_state"].astype(str) == "avoid_obstacle"]
+
+    return filtered.reset_index(drop=True)
+
+
+def count_true(series: pd.Series) -> int:
+    if series.empty:
+        return 0
+
+    return int(series.fillna(False).astype(bool).sum())
+
+
+def count_state(df: pd.DataFrame, states: set[str]) -> int:
+    if "final_state" not in df.columns or df.empty:
+        return 0
+
+    return int(df["final_state"].astype(str).isin(states).sum())
+
+
+def count_arbitration_reason(df: pd.DataFrame, reason: str) -> int:
+    if "arbitration_reason" not in df.columns or df.empty:
+        return 0
+
+    return int((df["arbitration_reason"].astype(str) == reason).sum())
+
+
+def show_run_summary(df: pd.DataFrame) -> None:
+    st.subheader("Run Summary")
+
+    total_steps = len(df)
+    reasoning_submissions = (
+        count_true(df["reasoning_submitted"])
+        if "reasoning_submitted" in df.columns
+        else 0
+    )
+    reasoning_used = (
+        count_true(df["reasoning_used"])
+        if "reasoning_used" in df.columns
+        else 0
+    )
+    safety_priority = count_arbitration_reason(df, "safety_state_has_priority")
+    stop_steps = count_state(df, {"stop", "emergency_stop"})
+    obstacle_steps = count_state(df, {"avoid_obstacle"})
+
+    col1, col2, col3, col4, col5, col6 = st.columns(6)
+    col1.metric("Steps", total_steps)
+    col2.metric("Reasoning Submitted", reasoning_submissions)
+    col3.metric("Reasoning Used", reasoning_used)
+    col4.metric("Safety Priority", safety_priority)
+    col5.metric("Stop Steps", stop_steps)
+    col6.metric("Obstacle Steps", obstacle_steps)
+
+    if total_steps > 0:
+        reasoning_rate = reasoning_used / total_steps
+        safety_rate = safety_priority / total_steps
+
+        col_a, col_b = st.columns(2)
+
+        with col_a:
+            st.write("Reasoning override rate")
+            st.progress(min(max(reasoning_rate, 0.0), 1.0))
+            st.caption(f"{reasoning_rate:.1%} of filtered steps used reasoning.")
+
+        with col_b:
+            st.write("Safety priority rate")
+            st.progress(min(max(safety_rate, 0.0), 1.0))
+            st.caption(f"{safety_rate:.1%} of filtered steps used safety priority.")
+
+
+def build_event_timeline(df: pd.DataFrame) -> pd.DataFrame:
+    event_rows: list[dict[str, Any]] = []
+
+    for _, row in df.iterrows():
+        step = row.get("step")
+        scenario = row.get("scenario")
+        phase = row.get("mission_phase")
+        final_state = row.get("final_state")
+        arbitration_reason = row.get("arbitration_reason")
+        explanation = row.get("decision_explanation")
+
+        events: list[str] = []
+
+        if bool(row.get("reasoning_used", False)):
+            action = row.get("reasoning_action")
+            puzzle_type = row.get("reasoning_puzzle_type")
+            events.append(f"reasoning_override:{puzzle_type}:{action}")
+
+        if arbitration_reason == "safety_state_has_priority":
+            events.append("safety_priority")
+
+        if final_state in {"stop", "emergency_stop"}:
+            events.append("stop")
+
+        if final_state == "avoid_obstacle":
+            events.append("obstacle_avoidance")
+
+        if final_state in {"turn_left", "turn_right"}:
+            events.append(f"turn:{final_state}")
+
+        if not events:
+            events.append("normal_navigation")
+
+        for event in events:
+            event_rows.append(
+                {
+                    "step": step,
+                    "scenario": scenario,
+                    "mission_phase": phase,
+                    "event": event,
+                    "final_state": final_state,
+                    "arbitration_reason": arbitration_reason,
+                    "decision_explanation": explanation,
+                }
+            )
+
+    return pd.DataFrame(event_rows)
+
+
+def show_timeline_tab(df: pd.DataFrame) -> None:
+    st.subheader("Mission Timeline")
+
+    show_run_summary(df)
+
+    st.divider()
+
+    timeline_df = build_event_timeline(df)
+
+    if timeline_df.empty:
+        st.info("No timeline events available.")
+        return
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.write("Event counts")
+        st.bar_chart(timeline_df["event"].value_counts())
+
+    with col2:
+        st.write("Scenario counts")
+        if "scenario" in df.columns:
+            st.bar_chart(df["scenario"].dropna().value_counts())
+
+    st.divider()
+
+    st.write("Event timeline table")
+
+    table_cols = [
+        "step",
+        "scenario",
+        "mission_phase",
+        "event",
+        "final_state",
+        "arbitration_reason",
+        "decision_explanation",
+    ]
+
+    st.dataframe(
+        clean_dataframe_for_display(timeline_df[table_cols]),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    csv_data = timeline_df[table_cols].to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="Export filtered timeline as CSV",
+        data=csv_data,
+        file_name="autonomy_agent_timeline.csv",
+        mime="text/csv",
+    )
+
+    st.divider()
+
+    step_values = df["step"].dropna().tolist()
+
+    if step_values:
+        selected_step = st.select_slider(
+            "Inspect timeline step",
+            options=step_values,
+            value=step_values[-1],
+            key="timeline_step_slider",
+        )
+
+        selected_row = df[df["step"] == selected_step].iloc[0]
+        st.markdown(describe_decision(selected_row))
+
+
 def show_mission_tab(df: pd.DataFrame) -> None:
     st.subheader("Mission Overview")
 
@@ -828,8 +1088,15 @@ def main() -> None:
         st.warning("The selected log file has no agent step rows.")
         return
 
+    filtered_df = apply_sidebar_filters(df)
+
+    if filtered_df.empty:
+        st.warning("No rows match the selected filters.")
+        return
+
     (
         tab_mission,
+        tab_timeline,
         tab_states,
         tab_reasoning,
         tab_commands,
@@ -838,6 +1105,7 @@ def main() -> None:
     ) = st.tabs(
         [
             "Mission",
+            "Timeline",
             "States",
             "Reasoning",
             "Commands",
@@ -847,22 +1115,25 @@ def main() -> None:
     )
 
     with tab_mission:
-        show_mission_tab(df)
+        show_mission_tab(filtered_df)
+
+    with tab_timeline:
+        show_timeline_tab(filtered_df)
 
     with tab_states:
-        show_states_tab(df)
+        show_states_tab(filtered_df)
 
     with tab_reasoning:
-        show_reasoning_tab(df)
+        show_reasoning_tab(filtered_df)
 
     with tab_commands:
-        show_commands_tab(df)
+        show_commands_tab(filtered_df)
 
     with tab_frames:
-        show_frames_tab(df)
+        show_frames_tab(filtered_df)
 
     with tab_explain:
-        show_explanation_tab(df)
+        show_explanation_tab(filtered_df)
 
 
 if __name__ == "__main__":
