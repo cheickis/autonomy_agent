@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -48,6 +50,99 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def is_missing(value: Any) -> bool:
+    """
+    True for None, NaN, pandas NA, and numpy NaN.
+    Safe for lists/dicts without raising pandas ambiguity errors.
+    """
+    if value is None:
+        return True
+
+    if isinstance(value, float):
+        return math.isnan(value)
+
+    if isinstance(value, (list, tuple, dict, set)):
+        return False
+
+    try:
+        return bool(pd.isna(value))
+    except Exception:
+        return False
+
+
+def coalesce(*values: Any, default: Any = None) -> Any:
+    """
+    Return the first value that is not missing.
+
+    Important: this keeps valid False and 0 values.
+    Do not replace this with `or`, because `False or x` and `0 or x`
+    would incorrectly skip valid dashboard values.
+    """
+    for value in values:
+        if not is_missing(value):
+            return value
+
+    return default
+
+
+def clean_for_json(value: Any) -> Any:
+    """
+    Convert pandas/numpy values into normal JSON-friendly Python values.
+
+    This fixes dashboard artifacts such as:
+    - np.int64(38)
+    - np.True_
+    - np.False_
+    - NaN
+    - NULL
+    """
+    if value is None:
+        return None
+
+    if isinstance(value, (np.bool_,)):
+        return bool(value)
+
+    if isinstance(value, (np.integer,)):
+        return int(value)
+
+    if isinstance(value, (np.floating,)):
+        if np.isnan(value):
+            return None
+        return float(value)
+
+    if isinstance(value, pd.Timestamp):
+        return value.isoformat()
+
+    if isinstance(value, Path):
+        return str(value)
+
+    if isinstance(value, float) and math.isnan(value):
+        return None
+
+    if isinstance(value, dict):
+        return {str(k): clean_for_json(v) for k, v in value.items()}
+
+    if isinstance(value, (list, tuple, set)):
+        return [clean_for_json(item) for item in value]
+
+    try:
+        if pd.isna(value):
+            return None
+    except Exception:
+        pass
+
+    return value
+
+
+def clean_dataframe_for_display(df: pd.DataFrame) -> pd.DataFrame:
+    display_df = df.copy()
+
+    for col in display_df.columns:
+        display_df[col] = display_df[col].map(clean_for_json)
+
+    return display_df
+
+
 def get_nested(data: dict[str, Any], path: str, default: Any = None) -> Any:
     current: Any = data
 
@@ -63,6 +158,58 @@ def get_nested(data: dict[str, Any], path: str, default: Any = None) -> Any:
     return current
 
 
+def infer_puzzle_type(
+    *,
+    scenario: Any,
+    cue: Any,
+    raw_state: Any,
+    final_state: Any,
+    reasoning_action: Any,
+    existing: Any,
+) -> Any:
+    if not is_missing(existing):
+        return existing
+
+    scenario_text = str(scenario or "").lower()
+    cue_text = str(cue or "").lower()
+    raw_text = str(raw_state or "").lower()
+    final_text = str(final_state or "").lower()
+    action_text = str(reasoning_action or "").lower()
+
+    combined = " ".join([scenario_text, cue_text, raw_text, final_text, action_text])
+
+    if "left" in combined or "right" in combined or action_text in {"turn_left", "turn_right"}:
+        return "direction_sign"
+
+    if "obstacle" in combined or action_text == "avoid_obstacle":
+        return "obstacle"
+
+    if "stop" in combined or action_text == "stop":
+        return "stop_sign"
+
+    if cue_text in {"puzzle", "sign", "unknown"}:
+        return "unknown_visual_puzzle"
+
+    return None
+
+
+def phase_label(value: Any) -> Any:
+    mapping = {
+        "following_visual_instruction": "visual_follow",
+        "interpreting_visual_instruction": "visual_interpret",
+        "safety_response": "safety",
+        "navigation": "navigation",
+        "stopping": "stopping",
+        "start": "start",
+        "unknown": "unknown",
+    }
+
+    if is_missing(value):
+        return None
+
+    return mapping.get(str(value), str(value))
+
+
 def flatten_step(row: dict[str, Any]) -> dict[str, Any]:
     command = row.get("command", {}) or {}
     perception = row.get("perception", {}) or {}
@@ -75,93 +222,133 @@ def flatten_step(row: dict[str, Any]) -> dict[str, Any]:
     mission_context = row.get("mission_context", {}) or {}
     mission_memory = row.get("mission_memory", {}) or {}
 
-    reasoning_observations = (
-        row.get("reasoning_observations")
-        or arbitration.get("reasoning_observations")
-        or latest_reasoning.get("observations")
-        or []
+    reasoning_action = coalesce(
+        row.get("reasoning_action"),
+        arbitration.get("reasoning_action"),
+        latest_reasoning.get("action"),
     )
 
-    return {
+    reasoning_confidence = coalesce(
+        row.get("reasoning_confidence"),
+        arbitration.get("reasoning_confidence"),
+        latest_reasoning.get("confidence"),
+    )
+
+    reasoning_age_steps = coalesce(
+        row.get("reasoning_age_steps"),
+        arbitration.get("reasoning_age_steps"),
+        latest_reasoning.get("age_steps"),
+    )
+
+    reasoning_observations = coalesce(
+        row.get("reasoning_observations"),
+        arbitration.get("reasoning_observations"),
+        latest_reasoning.get("observations"),
+        default=[],
+    )
+
+    raw_state = row.get("raw_state")
+    final_state = coalesce(row.get("state"), row.get("final_state"))
+
+    reasoning_puzzle_type = coalesce(
+        row.get("reasoning_puzzle_type"),
+        arbitration.get("reasoning_puzzle_type"),
+        latest_reasoning.get("puzzle_type"),
+    )
+
+    reasoning_puzzle_type = infer_puzzle_type(
+        scenario=telemetry.get("scenario"),
+        cue=perception.get("cue"),
+        raw_state=raw_state,
+        final_state=final_state,
+        reasoning_action=reasoning_action,
+        existing=reasoning_puzzle_type,
+    )
+
+    mission_phase = coalesce(
+        row.get("mission_phase"),
+        mission_context.get("mission_phase"),
+        mission_memory.get("mission_phase"),
+    )
+
+    flattened = {
         "timestamp": row.get("timestamp"),
         "event_type": row.get("event_type"),
         "step": telemetry.get("step"),
         "scenario": telemetry.get("scenario"),
         "cue": perception.get("cue"),
         "perception_confidence": perception.get("confidence"),
-        "raw_state": row.get("raw_state"),
-        "final_state": row.get("state") or row.get("final_state"),
+        "raw_state": raw_state,
+        "final_state": final_state,
         "reasoning_submitted": reasoning.get("submitted"),
         "reasoning_used": row.get("reasoning_used"),
         "arbitration_reason": row.get("arbitration_reason"),
-        "reasoning_action": (
-            row.get("reasoning_action")
-            or arbitration.get("reasoning_action")
-            or latest_reasoning.get("action")
-        ),
-        "reasoning_confidence": (
-            row.get("reasoning_confidence")
-            or arbitration.get("reasoning_confidence")
-            or latest_reasoning.get("confidence")
-        ),
+        "reasoning_action": reasoning_action,
+        "reasoning_confidence": reasoning_confidence,
         "reasoning_available": latest_reasoning.get("available"),
-        "reasoning_reason": (
-            row.get("reasoning_reason")
-            or arbitration.get("reasoning_reason")
-            or latest_reasoning.get("reason")
+        "reasoning_reason": coalesce(
+            row.get("reasoning_reason"),
+            arbitration.get("reasoning_reason"),
+            latest_reasoning.get("reason"),
         ),
-        "reasoning_source": (
-            row.get("reasoning_source")
-            or arbitration.get("reasoning_source")
-            or latest_reasoning.get("source")
+        "reasoning_source": coalesce(
+            row.get("reasoning_source"),
+            arbitration.get("reasoning_source"),
+            latest_reasoning.get("source"),
         ),
-        "reasoning_frame_id": (
-            row.get("reasoning_frame_id")
-            or arbitration.get("reasoning_frame_id")
-            or latest_reasoning.get("frame_id")
+        "reasoning_frame_id": coalesce(
+            row.get("reasoning_frame_id"),
+            arbitration.get("reasoning_frame_id"),
+            latest_reasoning.get("frame_id"),
         ),
-        "reasoning_age_steps": (
-            row.get("reasoning_age_steps")
-            or arbitration.get("reasoning_age_steps")
-            or latest_reasoning.get("age_steps")
-        ),
-        "reasoning_puzzle_type": (
-            row.get("reasoning_puzzle_type")
-            or arbitration.get("reasoning_puzzle_type")
-            or latest_reasoning.get("puzzle_type")
-        ),
-        "reasoning_risk": (
-            row.get("reasoning_risk")
-            or arbitration.get("reasoning_risk")
-            or latest_reasoning.get("risk")
+        "reasoning_age_steps": reasoning_age_steps,
+        "reasoning_puzzle_type": reasoning_puzzle_type,
+        "reasoning_risk": coalesce(
+            row.get("reasoning_risk"),
+            arbitration.get("reasoning_risk"),
+            latest_reasoning.get("risk"),
         ),
         "reasoning_observations": reasoning_observations,
-        "mission_phase": (
-            row.get("mission_phase")
-            or mission_context.get("mission_phase")
-            or mission_memory.get("mission_phase")
+        "mission_phase": mission_phase,
+        "mission_phase_short": phase_label(mission_phase),
+        "last_instruction": coalesce(
+            mission_context.get("last_instruction"),
+            mission_memory.get("last_instruction"),
         ),
-        "last_instruction": mission_context.get("last_instruction")
-        or mission_memory.get("last_instruction"),
-        "last_puzzle_type": mission_context.get("last_puzzle_type")
-        or mission_memory.get("last_puzzle_type"),
-        "last_safety_event": mission_context.get("last_safety_event")
-        or mission_memory.get("last_safety_event"),
-        "turn_count": mission_context.get("turn_count"),
-        "stops_seen": mission_context.get("stops_seen")
-        or mission_memory.get("stops_seen"),
-        "obstacles_seen": mission_context.get("obstacles_seen")
-        or mission_memory.get("obstacles_seen"),
+        "last_puzzle_type": coalesce(
+            mission_context.get("last_puzzle_type"),
+            mission_memory.get("last_puzzle_type"),
+        ),
+        "last_safety_event": coalesce(
+            mission_context.get("last_safety_event"),
+            mission_memory.get("last_safety_event"),
+        ),
+        "turn_count": coalesce(
+            mission_context.get("turn_count"),
+            len(mission_memory.get("turns_taken", []))
+            if isinstance(mission_memory.get("turns_taken"), list)
+            else None,
+        ),
+        "stops_seen": coalesce(
+            mission_context.get("stops_seen"),
+            mission_memory.get("stops_seen"),
+        ),
+        "obstacles_seen": coalesce(
+            mission_context.get("obstacles_seen"),
+            mission_memory.get("obstacles_seen"),
+        ),
         "decision_explanation": row.get("decision_explanation"),
         "throttle": command.get("throttle"),
         "steering": command.get("steering"),
         "brake": command.get("brake"),
-        "frame_path": frame_info.get("path") or row.get("frame_path"),
+        "frame_path": coalesce(frame_info.get("path"), row.get("frame_path")),
         "mission_active": mission_status.get("active"),
         "mission_completed": mission_status.get("completed"),
         "mission_failed": mission_status.get("failed"),
         "mission_reason": mission_status.get("reason"),
     }
+
+    return {key: clean_for_json(value) for key, value in flattened.items()}
 
 
 def build_dataframe(rows: list[dict[str, Any]]) -> pd.DataFrame:
@@ -179,7 +366,7 @@ def build_dataframe(rows: list[dict[str, Any]]) -> pd.DataFrame:
     if "step" in df.columns:
         df = df.sort_values("step", na_position="last")
 
-    return df
+    return df.reset_index(drop=True)
 
 
 def safe_columns(df: pd.DataFrame, cols: list[str]) -> list[str]:
@@ -187,7 +374,7 @@ def safe_columns(df: pd.DataFrame, cols: list[str]) -> list[str]:
 
 
 def format_observations(value: Any) -> str:
-    if value is None:
+    if is_missing(value):
         return ""
 
     if isinstance(value, list):
@@ -197,29 +384,29 @@ def format_observations(value: Any) -> str:
 
 
 def describe_decision(row: pd.Series) -> str:
-    if row.get("decision_explanation"):
+    if not is_missing(row.get("decision_explanation")):
         return str(row.get("decision_explanation"))
 
-    step = row.get("step", "unknown")
-    raw_state = row.get("raw_state", "unknown")
-    final_state = row.get("final_state", "unknown")
-    cue = row.get("cue", "unknown")
-    scenario = row.get("scenario", "unknown")
-    mission_phase = row.get("mission_phase", "unknown")
+    step = clean_for_json(row.get("step", "unknown"))
+    raw_state = clean_for_json(row.get("raw_state", "unknown"))
+    final_state = clean_for_json(row.get("final_state", "unknown"))
+    cue = clean_for_json(row.get("cue", "unknown"))
+    scenario = clean_for_json(row.get("scenario", "unknown"))
+    mission_phase = clean_for_json(row.get("mission_phase", "unknown"))
     reasoning_used = bool(row.get("reasoning_used", False))
-    arbitration_reason = row.get("arbitration_reason", "unknown")
+    arbitration_reason = clean_for_json(row.get("arbitration_reason", "unknown"))
 
-    reasoning_action = row.get("reasoning_action")
-    reasoning_confidence = row.get("reasoning_confidence")
-    reasoning_reason = row.get("reasoning_reason")
-    reasoning_age = row.get("reasoning_age_steps")
-    puzzle_type = row.get("reasoning_puzzle_type")
-    risk = row.get("reasoning_risk")
+    reasoning_action = clean_for_json(row.get("reasoning_action"))
+    reasoning_confidence = clean_for_json(row.get("reasoning_confidence"))
+    reasoning_reason = clean_for_json(row.get("reasoning_reason"))
+    reasoning_age = clean_for_json(row.get("reasoning_age_steps"))
+    puzzle_type = clean_for_json(row.get("reasoning_puzzle_type"))
+    risk = clean_for_json(row.get("reasoning_risk"))
     observations = format_observations(row.get("reasoning_observations"))
 
-    throttle = row.get("throttle")
-    steering = row.get("steering")
-    brake = row.get("brake")
+    throttle = clean_for_json(row.get("throttle"))
+    steering = clean_for_json(row.get("steering"))
+    brake = clean_for_json(row.get("brake"))
 
     lines = [
         f"At step **{step}**, the scenario was **{scenario}** and the fast perception cue was **{cue}**.",
@@ -269,11 +456,11 @@ def show_latest_metrics(df: pd.DataFrame) -> None:
 
     col1, col2, col3, col4, col5 = st.columns(5)
 
-    col1.metric("Latest Step", latest.get("step", "N/A"))
-    col2.metric("Scenario", str(latest.get("scenario", "N/A")))
-    col3.metric("Mission Phase", str(latest.get("mission_phase", "N/A")))
-    col4.metric("Final State", str(latest.get("final_state", "N/A")))
-    col5.metric("Reasoning Used", str(latest.get("reasoning_used", False)))
+    col1.metric("Latest Step", clean_for_json(latest.get("step", "N/A")))
+    col2.metric("Scenario", str(clean_for_json(latest.get("scenario", "N/A"))))
+    col3.metric("Mission Phase", str(clean_for_json(latest.get("mission_phase", "N/A"))))
+    col4.metric("Final State", str(clean_for_json(latest.get("final_state", "N/A"))))
+    col5.metric("Reasoning Used", str(clean_for_json(latest.get("reasoning_used", False))))
 
 
 def show_mission_tab(df: pd.DataFrame) -> None:
@@ -295,7 +482,7 @@ def show_mission_tab(df: pd.DataFrame) -> None:
             "failed": latest.get("mission_failed"),
             "reason": latest.get("mission_reason"),
         }
-        st.json(mission_data)
+        st.json(clean_for_json(mission_data))
 
     with col2:
         st.write("Mission memory summary")
@@ -308,7 +495,7 @@ def show_mission_tab(df: pd.DataFrame) -> None:
             "stops_seen": latest.get("stops_seen"),
             "obstacles_seen": latest.get("obstacles_seen"),
         }
-        st.json(memory_data)
+        st.json(clean_for_json(memory_data))
 
     st.divider()
 
@@ -331,7 +518,7 @@ def show_mission_tab(df: pd.DataFrame) -> None:
     )
 
     st.dataframe(
-        df[timeline_cols],
+        clean_dataframe_for_display(df[timeline_cols]),
         use_container_width=True,
         hide_index=True,
     )
@@ -356,7 +543,7 @@ def show_states_tab(df: pd.DataFrame) -> None:
     )
 
     st.dataframe(
-        df[cols],
+        clean_dataframe_for_display(df[cols]),
         use_container_width=True,
         hide_index=True,
     )
@@ -365,12 +552,12 @@ def show_states_tab(df: pd.DataFrame) -> None:
 
     with col1:
         st.write("Final state counts")
-        st.bar_chart(df["final_state"].value_counts())
+        st.bar_chart(df["final_state"].dropna().value_counts())
 
     with col2:
-        if "mission_phase" in df.columns:
+        if "mission_phase_short" in df.columns:
             st.write("Mission phase counts")
-            st.bar_chart(df["mission_phase"].value_counts())
+            st.bar_chart(df["mission_phase_short"].dropna().value_counts())
 
 
 def show_reasoning_tab(df: pd.DataFrame) -> None:
@@ -405,7 +592,7 @@ def show_reasoning_tab(df: pd.DataFrame) -> None:
         ].apply(format_observations)
 
     st.dataframe(
-        display_df,
+        clean_dataframe_for_display(display_df),
         use_container_width=True,
         hide_index=True,
     )
@@ -419,8 +606,13 @@ def show_reasoning_tab(df: pd.DataFrame) -> None:
     st.line_chart(chart_df)
 
     if "reasoning_puzzle_type" in df.columns:
-        st.write("Puzzle type counts")
-        st.bar_chart(df["reasoning_puzzle_type"].dropna().value_counts())
+        puzzle_counts = df["reasoning_puzzle_type"].dropna().value_counts()
+
+        if puzzle_counts.empty:
+            st.info("No puzzle types found in this log yet.")
+        else:
+            st.write("Puzzle type counts")
+            st.bar_chart(puzzle_counts)
 
 
 def show_commands_tab(df: pd.DataFrame) -> None:
@@ -440,7 +632,7 @@ def show_commands_tab(df: pd.DataFrame) -> None:
     )
 
     st.dataframe(
-        df[cols],
+        clean_dataframe_for_display(df[cols]),
         use_container_width=True,
         hide_index=True,
     )
@@ -449,6 +641,28 @@ def show_commands_tab(df: pd.DataFrame) -> None:
     command_chart = command_chart.set_index("step")
 
     st.line_chart(command_chart)
+
+
+def resolve_frame_path(frame_path: Any) -> Path | None:
+    if is_missing(frame_path):
+        return None
+
+    path = Path(str(frame_path))
+
+    if path.exists():
+        return path
+
+    # Logs normally store relative paths such as logs/frames/frame_000099.jpg.
+    # This fallback is useful if the dashboard is launched from a different cwd.
+    alt_path = Path.cwd() / path
+    if alt_path.exists():
+        return alt_path
+
+    frame_name_path = FRAME_DIR / path.name
+    if frame_name_path.exists():
+        return frame_name_path
+
+    return path
 
 
 def show_frames_tab(df: pd.DataFrame) -> None:
@@ -473,7 +687,7 @@ def show_frames_tab(df: pd.DataFrame) -> None:
     )
 
     selected_row = rows_with_frames[rows_with_frames["step"] == selected_step].iloc[0]
-    frame_path = selected_row.get("frame_path")
+    frame_path = resolve_frame_path(selected_row.get("frame_path"))
 
     st.markdown(describe_decision(selected_row))
 
@@ -482,28 +696,27 @@ def show_frames_tab(df: pd.DataFrame) -> None:
     col1, col2 = st.columns([2, 1])
 
     with col1:
-        if frame_path:
-            path = Path(str(frame_path))
-
-            if path.exists():
-                st.image(str(path), caption=f"Frame at step {selected_step}")
-            else:
-                st.warning(f"Frame path does not exist: {frame_path}")
+        if frame_path and frame_path.exists():
+            st.image(str(frame_path), caption=f"Frame at step {selected_step}")
+        else:
+            st.warning(f"Frame path does not exist: {selected_row.get('frame_path')}")
 
     with col2:
         st.write("Step summary")
         st.json(
-            {
-                "step": selected_row.get("step"),
-                "scenario": selected_row.get("scenario"),
-                "cue": selected_row.get("cue"),
-                "mission_phase": selected_row.get("mission_phase"),
-                "raw_state": selected_row.get("raw_state"),
-                "final_state": selected_row.get("final_state"),
-                "arbitration_reason": selected_row.get("arbitration_reason"),
-                "reasoning_puzzle_type": selected_row.get("reasoning_puzzle_type"),
-                "reasoning_risk": selected_row.get("reasoning_risk"),
-            }
+            clean_for_json(
+                {
+                    "step": selected_row.get("step"),
+                    "scenario": selected_row.get("scenario"),
+                    "cue": selected_row.get("cue"),
+                    "mission_phase": selected_row.get("mission_phase"),
+                    "raw_state": selected_row.get("raw_state"),
+                    "final_state": selected_row.get("final_state"),
+                    "arbitration_reason": selected_row.get("arbitration_reason"),
+                    "reasoning_puzzle_type": selected_row.get("reasoning_puzzle_type"),
+                    "reasoning_risk": selected_row.get("reasoning_risk"),
+                }
+            )
         )
 
 
@@ -534,37 +747,41 @@ def show_explanation_tab(df: pd.DataFrame) -> None:
     with col1:
         st.write("Mission context")
         st.json(
-            {
-                "mission_phase": selected_row.get("mission_phase"),
-                "last_instruction": selected_row.get("last_instruction"),
-                "last_puzzle_type": selected_row.get("last_puzzle_type"),
-                "last_safety_event": selected_row.get("last_safety_event"),
-                "turn_count": selected_row.get("turn_count"),
-                "stops_seen": selected_row.get("stops_seen"),
-                "obstacles_seen": selected_row.get("obstacles_seen"),
-            }
+            clean_for_json(
+                {
+                    "mission_phase": selected_row.get("mission_phase"),
+                    "last_instruction": selected_row.get("last_instruction"),
+                    "last_puzzle_type": selected_row.get("last_puzzle_type"),
+                    "last_safety_event": selected_row.get("last_safety_event"),
+                    "turn_count": selected_row.get("turn_count"),
+                    "stops_seen": selected_row.get("stops_seen"),
+                    "obstacles_seen": selected_row.get("obstacles_seen"),
+                }
+            )
         )
 
     with col2:
         st.write("Reasoning context")
         st.json(
-            {
-                "reasoning_used": selected_row.get("reasoning_used"),
-                "reasoning_action": selected_row.get("reasoning_action"),
-                "reasoning_confidence": selected_row.get("reasoning_confidence"),
-                "reasoning_puzzle_type": selected_row.get("reasoning_puzzle_type"),
-                "reasoning_risk": selected_row.get("reasoning_risk"),
-                "reasoning_age_steps": selected_row.get("reasoning_age_steps"),
-                "arbitration_reason": selected_row.get("arbitration_reason"),
-                "reasoning_reason": selected_row.get("reasoning_reason"),
-                "reasoning_observations": selected_row.get("reasoning_observations"),
-            }
+            clean_for_json(
+                {
+                    "reasoning_used": selected_row.get("reasoning_used"),
+                    "reasoning_action": selected_row.get("reasoning_action"),
+                    "reasoning_confidence": selected_row.get("reasoning_confidence"),
+                    "reasoning_puzzle_type": selected_row.get("reasoning_puzzle_type"),
+                    "reasoning_risk": selected_row.get("reasoning_risk"),
+                    "reasoning_age_steps": selected_row.get("reasoning_age_steps"),
+                    "arbitration_reason": selected_row.get("arbitration_reason"),
+                    "reasoning_reason": selected_row.get("reasoning_reason"),
+                    "reasoning_observations": selected_row.get("reasoning_observations"),
+                }
+            )
         )
 
     st.divider()
 
     st.write("Raw selected row")
-    st.json(selected_row.dropna().to_dict())
+    st.json(clean_for_json(selected_row.to_dict()))
 
 
 def main() -> None:
@@ -611,7 +828,14 @@ def main() -> None:
         st.warning("The selected log file has no agent step rows.")
         return
 
-    tab_mission, tab_states, tab_reasoning, tab_commands, tab_frames, tab_explain = st.tabs(
+    (
+        tab_mission,
+        tab_states,
+        tab_reasoning,
+        tab_commands,
+        tab_frames,
+        tab_explain,
+    ) = st.tabs(
         [
             "Mission",
             "States",
