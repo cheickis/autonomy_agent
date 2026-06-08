@@ -86,33 +86,12 @@ class ReasoningWorker:
                 return False
 
     def _analyze_item(self, item: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return self.reasoner.analyze(
-                frame=item["frame"],
-                telemetry=item["telemetry"],
-                perception=item["perception"],
-                frame_id=item["frame_id"],
-            )
-
-        except TypeError as exc:
-            if "perception" not in str(exc) and "frame_id" not in str(exc):
-                raise
-
-            try:
-                return self.reasoner.analyze(
-                    frame=item["frame"],
-                    telemetry=item["telemetry"],
-                    perception=item["perception"],
-                )
-
-            except TypeError as exc2:
-                if "perception" not in str(exc2):
-                    raise
-
-                return self.reasoner.analyze(
-                    frame=item["frame"],
-                    telemetry=item["telemetry"],
-                )
+        return self.reasoner.analyze(
+            frame=item["frame"],
+            telemetry=item["telemetry"],
+            perception=item["perception"],
+            frame_id=item["frame_id"],
+        )
 
     def _run(self) -> None:
         while not self._stop_event.is_set():
@@ -125,7 +104,6 @@ class ReasoningWorker:
                 result = self._analyze_item(item)
 
                 result_frame_id = item.get("frame_id")
-
                 if result_frame_id is None:
                     result_frame_id = result.get("frame_id")
 
@@ -133,6 +111,12 @@ class ReasoningWorker:
                     result=result,
                     frame_id=result_frame_id,
                 )
+
+            except Exception as exc:
+                # A failure on a single frame (network timeout, malformed model
+                # response, model error) must NOT kill the worker thread for the
+                # rest of the run. Log it and keep consuming the queue.
+                print(f"[reasoning_worker] analyze failed, skipping frame: {exc!r}")
 
             finally:
                 self.queue.task_done()

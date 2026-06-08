@@ -14,6 +14,11 @@ controller:
     steering: 0.0
     brake: 0.0
 
+  safe_slow:
+    throttle: 0.1
+    steering: 0.0
+    brake: 0.2
+
   turn_left:
     throttle: 0.3
     steering: -0.6
@@ -50,7 +55,11 @@ reasoning:
 
 arbitration:
   min_reasoning_confidence: 0.75
+  # Mock reasoner is instant, so a small age is fine here. The hold below will
+  # briefly show safe_slow for the 1-2 steps before the mock result lands, then
+  # the override, which is a nicer explainability trace than before.
   max_reasoning_age_steps: 3
+  reasoning_pending_state: safe_slow
 
 mock:
   scenario_duration_steps: 20

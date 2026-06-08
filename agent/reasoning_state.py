@@ -27,6 +27,12 @@ class ReasoningState:
         Backward-compatible behavior:
         - If result includes "available", respect it.
         - If result does not include "available" but has an action, treat it as available.
+
+        IMPORTANT: this preserves the FULL reasoner result (puzzle_type, risk,
+        observations, source, reason, ...) and only normalizes the four core
+        fields. The previous version rebuilt the dict from scratch with six keys
+        and silently dropped puzzle_type / risk / observations, which is why the
+        dashboard showed NULL puzzle types and an empty puzzle-type chart.
         """
         if frame_id is None:
             frame_id = result.get("frame_id")
@@ -39,11 +45,10 @@ class ReasoningState:
 
         with self._lock:
             self._latest = {
+                **result,
                 "available": bool(available),
                 "action": action,
                 "confidence": float(result.get("confidence", 0.0)),
-                "reason": result.get("reason"),
-                "source": result.get("source"),
                 "frame_id": frame_id,
             }
 

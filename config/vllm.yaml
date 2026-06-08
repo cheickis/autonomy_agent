@@ -4,6 +4,22 @@ agent:
 
 perception:
   min_confidence: 0.5
+  backend: cv            # real CV perception on frames (mock | cv)
+  cv:
+    min_blob_fraction: 0.02
+    obstacle_brightness: 50
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+  # Remap the real sim's cue vocabulary here on event day instead of editing code.
+  # cue_to_state:
+  #   stop: stop
+  #   obstacle: avoid_obstacle
+  #   left: turn_left
+  #   right: turn_right
+  #   go: drive_forward
 
 reasoning:
   enabled: true
@@ -21,7 +37,14 @@ reasoning:
 
 arbitration:
   min_reasoning_confidence: 0.75
-  max_reasoning_age_steps: 3
+  # IMPORTANT: tune this to MEASURED VLM latency. At 10Hz a result that takes
+  # ~3s lands ~30 steps late. The old value of 3 was mock-only and would reject
+  # every real result as stale. Measure inference time on the Jetson and set
+  # this to (latency_seconds * loop_hz) with margin.
+  max_reasoning_age_steps: 40
+  # State to hold while waiting for reasoning that perception requested.
+  # safe_slow keeps moving cautiously; set to "stop" to fully halt and think.
+  reasoning_pending_state: safe_slow
 
 controller:
   drive_forward:

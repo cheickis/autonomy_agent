@@ -10,7 +10,7 @@ from agent.frame_logger import FrameLogger
 from agent.logger import AgentLogger
 from agent.mission_memory import MissionMemory
 from agent.mission_planner import build_mission_context, explain_decision
-from agent.perception import analyze_frame
+from agent.perception import Perception
 from agent.reasoner import VLMReasoner
 from agent.reasoning_gate import should_call_reasoner
 from agent.reasoning_state import ReasoningState
@@ -54,6 +54,10 @@ def run_agent(
     frame_logger = FrameLogger()
     mission_memory = MissionMemory()
 
+    # One perception instance for the whole run, so the CV backend can keep its
+    # frame-differencing state across steps.
+    perceptor = Perception(config)
+
     reasoning_config = config.get("reasoning", {}) or {}
     reasoning_enabled = bool(reasoning_config.get("enabled", False))
 
@@ -92,10 +96,9 @@ def run_agent(
             step = int(telemetry.get("step", 0))
             scenario = telemetry.get("scenario", "unknown")
 
-            perception = analyze_frame(
+            perception = perceptor.analyze(
                 frame=frame,
                 telemetry=telemetry,
-                config=config,
             )
 
             cue = perception.get("cue", "unknown")
@@ -108,13 +111,16 @@ def run_agent(
 
             raw_state_name = _state_name(raw_state_dict)
 
-            reasoning_submitted = False
-
-            if should_call_reasoner(
+            # Did perception ask for reasoning this step? Used both to submit the
+            # frame and to tell arbitration to hold while we wait for a result.
+            reasoning_requested = should_call_reasoner(
                 perception=perception,
                 telemetry=telemetry,
                 config=config,
-            ):
+            )
+
+            reasoning_submitted = False
+            if reasoning_requested:
                 reasoning_submitted = reasoning_worker.submit(
                     frame=frame,
                     telemetry=telemetry,
@@ -129,6 +135,7 @@ def run_agent(
                 latest_reasoning,
                 telemetry,
                 config,
+                reasoning_pending=reasoning_requested,
             )
 
             if not isinstance(final_state_dict, dict):
@@ -210,6 +217,7 @@ def run_agent(
                     "perception": perception,
                     "reasoning": {
                         "submitted": reasoning_submitted,
+                        "requested": reasoning_requested,
                     },
                     "latest_reasoning": latest_reasoning,
                     "raw_state": raw_state_name,

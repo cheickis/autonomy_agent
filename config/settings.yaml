@@ -40,13 +40,18 @@ controller:
     brake: 1.0
 
 reasoning:
-  enabled: false
+  enabled: true
+  provider: vllm
+  model: llava-hf/llava-1.5-7b-hf
+  base_url: http://localhost:8000/v1
+  api_key: token-abc123
   min_confidence: 0.7
-  mock_semantic_demo: false
   semantic_cues:
     - puzzle
     - sign
     - unknown
+  request_timeout_seconds: 8
+  max_output_tokens: 200
 
 arbitration:
   min_reasoning_confidence: 0.75
