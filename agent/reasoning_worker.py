@@ -53,12 +53,6 @@ class ReasoningWorker:
         perception: dict[str, Any] | None = None,
         frame_id: int | None = None,
     ) -> bool:
-        """
-        Submit a frame for background reasoning.
-
-        If the queue is full, the older frame is dropped and replaced
-        by the newest frame. This prevents stale reasoning.
-        """
         telemetry = telemetry or {}
         perception = perception or {}
 
@@ -92,28 +86,33 @@ class ReasoningWorker:
                 return False
 
     def _analyze_item(self, item: dict[str, Any]) -> dict[str, Any]:
-        """
-        Run the reasoner.
-
-        Compatibility note:
-        Some tests use a FakeReasoner whose analyze() method does not accept
-        perception yet. We try the newer signature first, then fall back to
-        the older signature.
-        """
         try:
             return self.reasoner.analyze(
                 frame=item["frame"],
                 telemetry=item["telemetry"],
                 perception=item["perception"],
+                frame_id=item["frame_id"],
             )
+
         except TypeError as exc:
-            if "perception" not in str(exc):
+            if "perception" not in str(exc) and "frame_id" not in str(exc):
                 raise
 
-            return self.reasoner.analyze(
-                frame=item["frame"],
-                telemetry=item["telemetry"],
-            )
+            try:
+                return self.reasoner.analyze(
+                    frame=item["frame"],
+                    telemetry=item["telemetry"],
+                    perception=item["perception"],
+                )
+
+            except TypeError as exc2:
+                if "perception" not in str(exc2):
+                    raise
+
+                return self.reasoner.analyze(
+                    frame=item["frame"],
+                    telemetry=item["telemetry"],
+                )
 
     def _run(self) -> None:
         while not self._stop_event.is_set():

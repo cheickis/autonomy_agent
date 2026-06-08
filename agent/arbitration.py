@@ -19,6 +19,19 @@ VALID_REASONING_ACTIONS = {
 }
 
 
+def _reasoning_metadata(latest_reasoning: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "reasoning_action": latest_reasoning.get("action"),
+        "reasoning_confidence": latest_reasoning.get("confidence", 0.0),
+        "reasoning_frame_id": latest_reasoning.get("frame_id"),
+        "reasoning_source": latest_reasoning.get("source"),
+        "reasoning_reason": latest_reasoning.get("reason"),
+        "reasoning_puzzle_type": latest_reasoning.get("puzzle_type"),
+        "reasoning_risk": latest_reasoning.get("risk"),
+        "reasoning_observations": latest_reasoning.get("observations", []),
+    }
+
+
 def arbitrate_state(
     state_info: dict[str, Any],
     latest_reasoning: dict[str, Any],
@@ -38,11 +51,7 @@ def arbitrate_state(
 
     telemetry = telemetry or {}
 
-    arbitration_config = (
-        config.get("arbitration", {})
-        if config
-        else {}
-    )
+    arbitration_config = config.get("arbitration", {}) if config else {}
 
     min_confidence = arbitration_config.get("min_reasoning_confidence", 0.75)
     max_reasoning_age_steps = arbitration_config.get("max_reasoning_age_steps", 3)
@@ -53,16 +62,16 @@ def arbitrate_state(
     original_state = state_info.get("state", "unknown")
     final_state = dict(state_info)
 
-    final_state["arbitration"] = {
+    base_arbitration = {
         "used_reasoning": False,
         "reason": "fast_state_used",
         "original_state": original_state,
-        "reasoning_action": latest_reasoning.get("action"),
-        "reasoning_confidence": latest_reasoning.get("confidence", 0.0),
-        "reasoning_frame_id": reasoning_frame_id,
         "current_step": current_step,
         "reasoning_age_steps": None,
     }
+    base_arbitration.update(_reasoning_metadata(latest_reasoning))
+
+    final_state["arbitration"] = base_arbitration
 
     if original_state in SAFETY_CRITICAL_STATES:
         final_state["arbitration"]["reason"] = "safety_state_has_priority"
@@ -87,18 +96,20 @@ def arbitrate_state(
         reasoning_age_steps = current_step - reasoning_frame_id
         final_state["arbitration"]["reasoning_age_steps"] = reasoning_age_steps
 
+        if reasoning_age_steps < 0:
+            final_state["arbitration"]["reason"] = "reasoning_result_from_future"
+            return final_state
+
         if reasoning_age_steps > max_reasoning_age_steps:
             final_state["arbitration"]["reason"] = "reasoning_result_too_old"
             return final_state
 
     final_state["state"] = reasoning_action
-    final_state["arbitration"] = {
+
+    final_arbitration = {
         "used_reasoning": True,
         "reason": "reasoning_override",
         "original_state": original_state,
-        "reasoning_action": reasoning_action,
-        "reasoning_confidence": reasoning_confidence,
-        "reasoning_frame_id": reasoning_frame_id,
         "current_step": current_step,
         "reasoning_age_steps": (
             current_step - reasoning_frame_id
@@ -106,5 +117,8 @@ def arbitrate_state(
             else None
         ),
     }
+    final_arbitration.update(_reasoning_metadata(latest_reasoning))
+
+    final_state["arbitration"] = final_arbitration
 
     return final_state
