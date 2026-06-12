@@ -377,7 +377,35 @@ class MavlinkRoverAdapter:
 
     # ---- cleanup ------------------------------------------------------------
 
+    def _safe_shutdown(self) -> None:
+        """Neutral command + disarm, best effort. Never raises."""
+        try:
+            self.mav.mav.manual_control_send(
+                self.mav.target_system,
+                0x7FFF, 0, 0, 0x7FFF, 0,   # y=0 steering, z=0 throttle
+            )
+        except Exception as exc:
+            print(f"[mavlink] neutral command on close failed: {exc!r}")
+
+        if not self._armed:
+            return
+        try:
+            self.mav.mav.command_long_send(
+                self.mav.target_system,
+                self.mav.target_component,
+                self.mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
+                0,
+                0, 0, 0, 0, 0, 0, 0,        # param1=0 -> disarm
+            )
+            print("[mavlink] disarm sent on close")
+        except Exception as exc:
+            print(f"[mavlink] disarm on close failed: {exc!r}")
+
     def close(self) -> None:
+        # SAFE SHUTDOWN: an agent that dies mid-run must leave the vehicle
+        # stopped and disarmed, not coasting on its last command until a
+        # failsafe guesses. Best effort: neutral control, then disarm.
+        self._safe_shutdown()
         self._stop.set()
         if self._rx_thread is not None and self._rx_thread.is_alive():
             self._rx_thread.join(timeout=2.0)

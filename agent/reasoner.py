@@ -79,6 +79,54 @@ class VLMReasoner:
         self.timeout_seconds = float(reasoning_cfg.get("request_timeout_seconds", 20))
         self.max_output_tokens = int(reasoning_cfg.get("max_output_tokens", 200))
 
+        # STARTUP HEALTH CHECK (vllm only): a dead server otherwise surfaces
+        # only as endless holding_for_reasoning rows mid-run. Fail LOUD at
+        # startup instead. Non-fatal by design: the agent still runs with its
+        # safe degraded behavior; the operator just knows immediately.
+        self.server_healthy: bool | None = None
+        if self.enabled and self.provider == "vllm":
+            self.server_healthy = self._health_check()
+
+    def _health_check(self) -> bool:
+        """Ping the vLLM server's /models endpoint. Never raises."""
+        import requests
+
+        url = self.base_url.rstrip("/") + "/models"
+        banner = "=" * 70
+        try:
+            r = requests.get(
+                url,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=3.0,
+            )
+            r.raise_for_status()
+            served = [m.get("id") for m in (r.json().get("data") or [])]
+            if self.model in served:
+                print(
+                    f"[reasoner] vLLM healthy at {self.base_url}, "
+                    f"serving {self.model}"
+                )
+                return True
+            print(banner)
+            print(
+                f"[reasoner] WARNING: vLLM at {self.base_url} is up but does "
+                f"NOT serve {self.model!r} (it serves {served}). Every "
+                f"request will 404. Fix reasoning.model or restart vLLM."
+            )
+            print(banner)
+            return False
+        except Exception as exc:
+            print(banner)
+            print(
+                f"[reasoner] WARNING: vLLM server UNREACHABLE at {url}: "
+                f"{exc!r}. The agent will run, but every semantic cue will "
+                f"hold at safe_slow forever "
+                f"(holding_for_reasoning:no_reasoning_available). Start the "
+                f"server, or set reasoning.provider: mock for plumbing runs."
+            )
+            print(banner)
+            return False
+
     def analyze(
         self,
         frame: np.ndarray | None = None,

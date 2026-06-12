@@ -117,6 +117,31 @@ def test_steering_maps_to_y_axis(adapter_factory):
     assert sent[-1]["x"] == 0x7FFF and sent[-1]["r"] == 0x7FFF
 
 
+def test_close_sends_neutral_and_disarm_when_armed(adapter_factory):
+    adapter, sent = adapter_factory()
+    adapter._armed = True
+    disarms = []
+    adapter.mav.mav.command_long_send = lambda *a: disarms.append(a)
+    adapter.send_command(throttle=0.45, steering=0.0, brake=0.0)
+    adapter.close()
+    # Last manual_control must be neutral (y=0 steering, z=0 throttle)...
+    assert sent[-1]["y"] == 0 and sent[-1]["z"] == 0
+    # ...and a disarm (param1=0 on ARM_DISARM) must have been sent.
+    assert len(disarms) == 1
+    assert disarms[0][3] == 0  # confirmation byte slot precedes params
+    assert disarms[0][4] == 0  # param1 = 0 -> disarm
+
+
+def test_close_skips_disarm_when_never_armed(adapter_factory):
+    adapter, sent = adapter_factory()
+    adapter._armed = False
+    disarms = []
+    adapter.mav.mav.command_long_send = lambda *a: disarms.append(a)
+    adapter.close()
+    assert sent[-1]["y"] == 0 and sent[-1]["z"] == 0  # neutral still sent
+    assert disarms == []
+
+
 def test_allow_reverse_true_restores_old_behavior(adapter_factory):
     adapter, sent = adapter_factory(allow_reverse=True)
     adapter.send_command(throttle=0.0, steering=0.0, brake=1.0)
