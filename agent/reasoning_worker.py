@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import queue
 import threading
 from typing import Any
@@ -28,6 +29,34 @@ class ReasoningWorker:
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+
+        self._analyze_params = self._get_analyze_params()
+
+    def _get_analyze_params(self) -> set[str] | None:
+        """
+        Inspect reasoner.analyze once so tests/fakes with a smaller signature
+        still work, while the real VLMReasoner can receive the full context.
+
+        Returns None if the signature accepts **kwargs.
+        """
+        try:
+            signature = inspect.signature(self.reasoner.analyze)
+        except (TypeError, ValueError):
+            return {"frame", "telemetry", "perception", "frame_id"}
+
+        params: set[str] = set()
+
+        for name, parameter in signature.parameters.items():
+            if parameter.kind == inspect.Parameter.VAR_KEYWORD:
+                return None
+
+            if parameter.kind in {
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            }:
+                params.add(name)
+
+        return params
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -86,12 +115,33 @@ class ReasoningWorker:
                 return False
 
     def _analyze_item(self, item: dict[str, Any]) -> dict[str, Any]:
-        return self.reasoner.analyze(
-            frame=item["frame"],
-            telemetry=item["telemetry"],
-            perception=item["perception"],
-            frame_id=item["frame_id"],
-        )
+        kwargs = {
+            "frame": item["frame"],
+            "telemetry": item["telemetry"],
+            "perception": item["perception"],
+            "frame_id": item["frame_id"],
+        }
+
+        if self._analyze_params is not None:
+            kwargs = {
+                key: value
+                for key, value in kwargs.items()
+                if key in self._analyze_params
+            }
+
+        result = self.reasoner.analyze(**kwargs)
+
+        if not isinstance(result, dict):
+            return {
+                "available": False,
+                "action": None,
+                "confidence": 0.0,
+                "reason": "reasoner_returned_non_dict",
+                "source": "reasoning_worker",
+                "frame_id": item.get("frame_id"),
+            }
+
+        return result
 
     def _run(self) -> None:
         while not self._stop_event.is_set():
@@ -113,9 +163,7 @@ class ReasoningWorker:
                 )
 
             except Exception as exc:
-                # A failure on a single frame (network timeout, malformed model
-                # response, model error) must NOT kill the worker thread for the
-                # rest of the run. Log it and keep consuming the queue.
+                # A failure on one frame must not kill the worker thread.
                 print(f"[reasoning_worker] analyze failed, skipping frame: {exc!r}")
 
             finally:

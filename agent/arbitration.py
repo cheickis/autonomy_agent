@@ -29,6 +29,8 @@ def _reasoning_metadata(latest_reasoning: dict[str, Any]) -> dict[str, Any]:
         "reasoning_puzzle_type": latest_reasoning.get("puzzle_type"),
         "reasoning_risk": latest_reasoning.get("risk"),
         "reasoning_observations": latest_reasoning.get("observations", []),
+        "reasoning_cue_context": latest_reasoning.get("cue_context"),
+        "reasoning_latency_seconds": latest_reasoning.get("latency_seconds"),
     }
 
 
@@ -38,6 +40,7 @@ def _evaluate_reasoning(
     reasoning_frame_id: int | None,
     min_confidence: float,
     max_reasoning_age_steps: int,
+    current_cue: str | None = None,
 ) -> tuple[bool, str, int | None]:
     """
     Decide whether the latest reasoning result is usable right now.
@@ -55,6 +58,20 @@ def _evaluate_reasoning(
     reasoning_confidence = latest_reasoning.get("confidence", 0.0)
     if reasoning_confidence < min_confidence:
         return False, "reasoning_confidence_too_low", None
+
+    # CONTEXT MATCH RULE: a result computed for one perception cue must not
+    # control the vehicle when the live cue has changed (e.g. a turn_left
+    # answered at a sign must not steer the agent after the scene moved on).
+    # KNOWN LIMITATION: cue granularity is coarse. Two different puzzles that
+    # both cue "unknown" will match, so stale cross-scene overrides can still
+    # bleed through within the age window. The age check below is the backstop.
+    reasoning_cue_context = latest_reasoning.get("cue_context")
+    if (
+        reasoning_cue_context is not None
+        and current_cue is not None
+        and str(reasoning_cue_context) != str(current_cue)
+    ):
+        return False, "reasoning_context_mismatch", None
 
     age_steps: int | None = None
     if current_step is not None and reasoning_frame_id is not None:
@@ -136,6 +153,7 @@ def arbitrate_state(
         reasoning_frame_id=reasoning_frame_id,
         min_confidence=min_confidence,
         max_reasoning_age_steps=max_reasoning_age_steps,
+        current_cue=state_info.get("cue"),
     )
 
     final_state["arbitration"]["reasoning_age_steps"] = age_steps

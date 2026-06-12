@@ -134,25 +134,29 @@ def main() -> None:
             )
             sys.exit(csv_return_code)
 
-        if args.replay:
-            replay_command = [
-                sys.executable,
-                "tools/replay_run.py",
-                "--replay-delay",
-                str(args.replay_delay),
-            ]
+    # NOTE: this block was previously indented INSIDE "if args.export_csv:",
+    # so --replay silently did nothing unless --export-csv was also passed.
+    # Replay is independent of CSV export. Flags settled as --delay/--compact
+    # to match the real tools/replay_run.py.
+    if args.replay:
+        replay_command = [
+            sys.executable,
+            "tools/replay_run.py",
+            "--delay",
+            str(args.replay_delay),
+        ]
 
-            if args.replay_compact:
-                replay_command.append("--replay-compact")
+        if args.replay_compact:
+            replay_command.append("--compact")
 
-            replay_return_code = run_command(replay_command)
+        replay_return_code = run_command(replay_command)
 
-            if replay_return_code != 0:
-                print(
-                    f"Replay failed with exit code {replay_return_code}",
-                    file=sys.stderr,
-                )
-                sys.exit(replay_return_code)
+        if replay_return_code != 0:
+            print(
+                f"Replay failed with exit code {replay_return_code}",
+                file=sys.stderr,
+            )
+            sys.exit(replay_return_code)
 
 
 if __name__ == "__main__":

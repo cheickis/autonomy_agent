@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from agent.arbitration import arbitrate_state
@@ -40,9 +41,38 @@ def run_agent(
 ) -> None:
     config = config or {}
 
-    logger = AgentLogger()
-    frame_logger = FrameLogger()
+    # Honor the logging config block. These keys existed in every YAML but
+    # were silently ignored (loggers were constructed with defaults that
+    # happened to match). Now: log_dir/frame_dir are respected, save_frames
+    # can disable frame writing, and enabled can disable the JSONL log.
+    logging_config = config.get("logging", {}) or {}
+    logging_enabled = bool(logging_config.get("enabled", True))
+    save_frames = bool(logging_config.get("save_frames", True))
+
+    logger = (
+        AgentLogger(log_dir=str(logging_config.get("log_dir", "logs")))
+        if logging_enabled
+        else None
+    )
+    frame_logger = (
+        FrameLogger(frame_dir=str(logging_config.get("frame_dir", "logs/frames")))
+        if save_frames
+        else None
+    )
     mission_memory = MissionMemory()
+
+    # RATE CONTROL: honor agent.loop_hz so a "step" corresponds to real time.
+    # Without this, in-process adapters (mock, training_sim) let the loop spin
+    # at hundreds of Hz, which breaks every step-based assumption downstream:
+    # max_reasoning_age_steps rejects every real VLM result as stale (the
+    # result lands 100+ steps after its frame), and scene durations mean
+    # nothing. loop_hz <= 0 disables throttling (useful for pure-mock tests).
+    agent_config = config.get("agent", {}) or {}
+    try:
+        loop_hz = float(agent_config.get("loop_hz", 10))
+    except (TypeError, ValueError):
+        loop_hz = 10.0
+    target_dt = (1.0 / loop_hz) if loop_hz > 0 else 0.0
 
     # One perception instance for the whole run so the CV backend can keep its
     # frame-differencing state across steps.
@@ -67,17 +97,20 @@ def run_agent(
 
     try:
         for _ in range(steps):
+            iter_started = time.monotonic()
+
             mission_status = adapter.get_mission_status()
 
             if not mission_status.get("active", True):
                 print(f"Mission stopped: {mission_status}")
-                logger.log(
-                    {
-                        "event_type": "mission_stopped",
-                        "mission_status": mission_status,
-                        "mission_context": mission_memory.snapshot(),
-                    }
-                )
+                if logger is not None:
+                    logger.log(
+                        {
+                            "event_type": "mission_stopped",
+                            "mission_status": mission_status,
+                            "mission_context": mission_memory.snapshot(),
+                        }
+                    )
                 break
 
             frame = adapter.get_frame()
@@ -178,9 +211,10 @@ def run_agent(
                 brake=command["brake"],
             )
 
-            frame_path = frame_logger.save_frame(
-                frame=frame,
-                step=step,
+            frame_path = (
+                frame_logger.save_frame(frame=frame, step=step)
+                if frame_logger is not None
+                else None
             )
 
             reasoning_used = bool(arbitration.get("used_reasoning", False))
@@ -208,7 +242,8 @@ def run_agent(
                 f"cmd={command}"
             )
 
-            logger.log(
+            if logger is not None:
+                logger.log(
                 {
                     "event_type": "agent_step",
                     "mission_status": mission_status,
@@ -237,6 +272,10 @@ def run_agent(
                     "reasoning_age_steps": arbitration.get("reasoning_age_steps"),
                     "reasoning_source": arbitration.get("reasoning_source"),
                     "reasoning_reason": arbitration.get("reasoning_reason"),
+                    "reasoning_cue_context": arbitration.get("reasoning_cue_context"),
+                    "reasoning_latency_seconds": arbitration.get(
+                        "reasoning_latency_seconds"
+                    ),
                     "reasoning_puzzle_type": arbitration.get("reasoning_puzzle_type"),
                     "reasoning_risk": arbitration.get("reasoning_risk"),
                     "reasoning_observations": arbitration.get(
@@ -248,8 +287,18 @@ def run_agent(
                     "mission_phase": mission_phase,
                     "decision_explanation": decision_explanation,
                     "command": command,
+                    "loop_dt_seconds": round(time.monotonic() - iter_started, 4),
                 }
             )
+
+            # Hold the loop to loop_hz. If the iteration overran the budget
+            # (slow adapter, disk, etc.) we skip the sleep rather than fall
+            # further behind.
+            if target_dt > 0:
+                elapsed = time.monotonic() - iter_started
+                remaining = target_dt - elapsed
+                if remaining > 0:
+                    time.sleep(remaining)
 
     finally:
         reasoning_worker.stop()

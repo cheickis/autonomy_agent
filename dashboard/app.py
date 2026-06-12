@@ -372,9 +372,11 @@ def describe_decision(row: pd.Series) -> str:
     ]
 
     if reasoning_used:
+        reasoning_source = clean_for_json(row.get("reasoning_source"))
         lines.append(
             f"The background reasoner proposed **{reasoning_action}** "
-            f"with confidence **{reasoning_confidence}**."
+            f"with confidence **{reasoning_confidence}** "
+            f"(source: **{reasoning_source or 'unknown'}**)."
         )
 
         if puzzle_type:
@@ -427,7 +429,22 @@ def decision_accent(row: pd.Series) -> tuple[str, str]:
     if reason.startswith("holding_for_reasoning"):
         return HOLD_AMBER, "HOLDING FOR REASONING"
     if reasoning_used or reason == "reasoning_override":
-        return BRAND, "VLM REASONING"
+        # PROVENANCE HONESTY: never label an override "VLM" unless the result
+        # actually came from the real model. Mock and oracle results must be
+        # visibly labeled as such; judges seeing "VLM REASONING" over a mock
+        # decision would be misled. Never infer or default the source here.
+        source = str(coalesce(row.get("reasoning_source"), default="")).lower()
+        source_labels = {
+            "vllm_vlm": "VLM REASONING",
+            "mock_vlm": "MOCK REASONER",
+            "oracle": "ORACLE (DEBUG)",
+            "disabled": "REASONING (DISABLED?)",
+        }
+        if source in source_labels:
+            return BRAND, source_labels[source]
+        if source:
+            return BRAND, f"REASONING ({source.upper()})"
+        return BRAND, "REASONING (UNKNOWN SOURCE)"
     return GO_GREEN, "FAST STATE"
 
 

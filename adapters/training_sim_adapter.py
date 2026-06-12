@@ -259,6 +259,7 @@ class TrainingSimAdapter:
         action_ok = self._action_matches(
             expected_action=expected,
             actual_action=self.last_action,
+            scene_type=scene.scene_type,
         )
 
         if action_ok:
@@ -317,7 +318,12 @@ class TrainingSimAdapter:
         return "none"
 
     @staticmethod
-    def _action_matches(*, expected_action: str, actual_action: str) -> bool:
+    def _action_matches(
+        *,
+        expected_action: str,
+        actual_action: str,
+        scene_type: str = "",
+    ) -> bool:
         if expected_action == actual_action:
             return True
 
@@ -329,7 +335,18 @@ class TrainingSimAdapter:
         }:
             return True
 
-        if expected_action == "drive_forward" and actual_action == "safe_slow":
+        # SCORING FIX: safe_slow used to count as drive_forward for EVERY
+        # scene, so puzzle scenes whose answer is "go" (e.g. GREEN MEANS GO)
+        # passed in success_steps ticks of pure indecision, before the VLM
+        # result could even land. That graded a hold as a decision. The
+        # leniency is now scoped to plain "drive" scenes only, where cautious
+        # forward progress is genuinely correct driving; puzzle scenes
+        # require the decisive drive_forward.
+        if (
+            expected_action == "drive_forward"
+            and actual_action == "safe_slow"
+            and scene_type == "drive"
+        ):
             return True
 
         return False
@@ -663,10 +680,12 @@ class TrainingSimAdapter:
     def _draw_hud(self, frame: np.ndarray, scene: TrainingScene) -> None:
         h, _w = frame.shape[:2]
 
+        # ANSWER-LEAK GUARD: the HUD must never paint scene.name (the VLM can
+        # OCR "left_arrow" off the corner) or last_action (lets the model
+        # parrot its own previous answer during the success streak). Only the
+        # step counter is safe to display.
         text_lines = [
             f"TrainingSim step={self.step}",
-            f"scene={scene.name}",
-            f"last_action={self.last_action}",
         ]
 
         y = h - 70

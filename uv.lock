@@ -83,6 +83,7 @@ name = "autonomy-agent"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "altair" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "opencv-python" },
@@ -111,6 +112,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "accelerate", marker = "extra == 'vlm'" },
+    { name = "altair", specifier = ">=6.2.1" },
     { name = "numpy" },
     { name = "opencv-python" },
     { name = "pandas", marker = "extra == 'dashboard'" },

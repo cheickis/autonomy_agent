@@ -44,7 +44,10 @@ def update_state(
         speed = 0.0
 
     perception_config: dict[str, Any] = (config or {}).get("perception", {}) or {}
-    min_confidence = perception_config.get("min_confidence", 0.5)
+    try:
+        min_confidence = float(perception_config.get("min_confidence", 0.5))
+    except (TypeError, ValueError):
+        min_confidence = 0.5
     cue_to_state = perception_config.get("cue_to_state", DEFAULT_CUE_TO_STATE)
 
     if confidence < min_confidence:

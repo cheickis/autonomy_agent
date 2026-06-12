@@ -18,15 +18,17 @@ perception:
 reasoning:
   enabled: true
   provider: vllm
-  model: llava-hf/llava-1.5-7b-hf
-  base_url: http://localhost:8000/v1
+  # Qwen on 8001: port 8000 is reserved for the organizers' sim, and
+  # LLaVA-7B fp16 does not fit the 12GB RTX 4000 Ada.
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1
   api_key: token-abc123
   min_confidence: 0.7
   semantic_cues:
     - puzzle
     - sign
     - unknown
-  request_timeout_seconds: 8
+  request_timeout_seconds: 20
   max_output_tokens: 200
 
 arbitration:

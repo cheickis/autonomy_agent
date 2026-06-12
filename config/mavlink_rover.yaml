@@ -1,0 +1,76 @@
+# config/mavlink_rover.yaml
+#
+# ROVER CONTROL REHEARSAL: agent drives a pure ArduPilot SITL rover over
+# MAVLink. No camera (pure SITL has none), no VLM (reasoning off), mock
+# perception. The point is proving the control path end to end:
+# bring-up confirmations -> MANUAL_CONTROL commands -> groundspeed.
+#
+# Launch sequence:
+#   1. sim_vehicle.py -v Rover -f rover-skid --no-rebuild -w --no-mavproxy \
+#        --mcast -l 32.990,-106.975,1400,0
+#      (wait for the EKF GPS line in the spawned firmware window)
+#   2. watch_status.py running (PreArm reasons are invisible without it)
+#   3. uv run python main.py --adapter mavlink --steps 200 \
+#        --config config/mavlink_rover.yaml
+#
+# Pass = printed in order: heartbeat, GPS OK, mode -> MANUAL (confirmed),
+# armed (confirmed), then nonzero groundspeed in step telemetry.
+
+agent:
+  name: autonomy_agent_rover_rehearsal
+  loop_hz: 10
+
+perception:
+  backend: mock
+  # The mavlink adapter always reports cue "unknown"; MockPerception gives
+  # unknown a confidence of 0.30. min_confidence must sit BELOW that or the
+  # state machine routes every step to safe_slow and the rover never moves.
+  min_confidence: 0.2
+  cue_to_state:
+    unknown: drive_forward      # rehearsal only: open ground, drive
+    stop: stop
+    obstacle: avoid_obstacle
+    left: turn_left
+    right: turn_right
+    go: drive_forward
+
+reasoning:
+  enabled: false                # no camera, nothing to reason about
+
+arbitration:
+  min_reasoning_confidence: 0.65
+  max_reasoning_age_steps: 36
+  reasoning_pending_state: safe_slow
+
+controller:
+  drive_forward: { throttle: 0.45, steering: 0.0, brake: 0.0 }
+  safe_slow: { throttle: 0.10, steering: 0.0, brake: 0.2 }
+  turn_left: { throttle: 0.25, steering: -0.55, brake: 0.0 }
+  turn_right: { throttle: 0.25, steering: 0.55, brake: 0.0 }
+  avoid_obstacle: { throttle: 0.0, steering: 0.55, brake: 0.35 }
+  stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  emergency_stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  unknown: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: false            # frames are blank without a camera
+
+mavlink:
+  connection: "mcast:"          # matches sim_vehicle --mcast
+  heartbeat_timeout_seconds: 15
+  wait_for_gps: true
+  gps_fix_timeout_seconds: 90   # SITL GPS can take a while on first boot
+  mode_on_start: MANUAL
+  mode_timeout_seconds: 10
+  arm_on_start: true
+  arm_timeout_seconds: 20
+  # SAFETY: false means brake > throttle clamps to STOP, never reverse.
+  # stop/emergency_stop would otherwise command z=-1000 (full reverse).
+  allow_reverse: false
+  max_steps: 10000
+  video_source: none            # pure SITL has no camera
+  image_width: 640
+  image_height: 480

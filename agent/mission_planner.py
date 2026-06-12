@@ -70,6 +70,22 @@ def explain_decision(
             f"so final state became {final_state}."
         )
 
+    if arbitration_reason.startswith("holding_for_reasoning:"):
+        why = arbitration_reason.split(":", 1)[1]
+        return (
+            f"Perception requested reasoning during {mission_phase} but no "
+            f"usable result was ready ({why}), so the agent held at cautious "
+            f"state {final_state} instead of acting on the uncertain fast cue."
+        )
+
+    if arbitration_reason == "reasoning_context_mismatch":
+        stale_context = arbitration.get("reasoning_cue_context")
+        return (
+            f"A reasoning result computed for cue '{stale_context}' no longer "
+            f"matched the live scene during {mission_phase}, so it was "
+            f"discarded and the agent kept fast state {final_state}."
+        )
+
     if arbitration_reason == "reasoning_result_too_old":
         return (
             f"Reasoning was stale during {mission_phase}, "

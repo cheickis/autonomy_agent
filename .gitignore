@@ -63,3 +63,20 @@ Thumbs.db
 build/
 dist/
 *.egg-info/
+*.vc.db-shm
+*.vc.db-wal
+# VSCode browse db variants (*.vc.db misses the -shm/-wal suffixes)
+*.vc.db-shm
+*.vc.db-wal
+
+# ArduPilot SITL artifacts written to launch cwd
+eeprom.bin
+terrain/
+
+# Committed run evidence (demo material), exempt from log/image ignores
+!artifacts/
+!artifacts/**
+*.vc.db-shm
+*.vc.db-wal
+eeprom.bin
+terrain/

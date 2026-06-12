@@ -4,7 +4,7 @@ agent:
 
 perception:
   min_confidence: 0.5
-  backend: cv            # real CV perception on frames (mock | cv)
+  backend: cv # real CV perception on frames (mock | cv)
   cv:
     min_blob_fraction: 0.02
     obstacle_brightness: 50
@@ -24,26 +24,26 @@ perception:
 reasoning:
   enabled: true
   provider: vllm
-  model: llava-hf/llava-1.5-7b-hf
-  base_url: http://localhost:8000/v1
+  # Real deployment: Qwen2.5-VL-3B served by vLLM on port 8001.
+  # Port 8000 is RESERVED for the organizers' sim. LLaVA-7B fp16 does not
+  # fit the 12GB RTX 4000 Ada; do not revert to it.
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1
   api_key: token-abc123
   min_confidence: 0.7
   semantic_cues:
     - puzzle
     - sign
     - unknown
-  request_timeout_seconds: 8
+  request_timeout_seconds: 20
   max_output_tokens: 200
 
 arbitration:
   min_reasoning_confidence: 0.75
-  # IMPORTANT: tune this to MEASURED VLM latency. At 10Hz a result that takes
-  # ~3s lands ~30 steps late. The old value of 3 was mock-only and would reject
-  # every real result as stale. Measure inference time on the Jetson and set
-  # this to (latency_seconds * loop_hz) with margin.
+  # IMPORTANT: tune this to MEASURED VLM latency from tools/test_reasoner.py:
+  # roughly (latency_seconds * loop_hz) with margin. 40 at 10Hz = 4s budget.
   max_reasoning_age_steps: 40
   # State to hold while waiting for reasoning that perception requested.
-  # safe_slow keeps moving cautiously; set to "stop" to fully halt and think.
   reasoning_pending_state: safe_slow
 
 controller:

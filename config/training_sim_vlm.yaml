@@ -1,0 +1,145 @@
+# config/training_sim_vlm.yaml
+#
+# THE MILESTONE CONFIG: training sim, vision only, real VLM.
+#   - perception backend cv: cues come from pixels, not telemetry
+#   - expose_answer_to_mock false: telemetry carries no answers
+#   - provider vllm: Qwen2.5-VL-3B on port 8001 (start the server first)
+# Every reasoning_override in the resulting log must show source=vllm_vlm.
+#
+# Run:
+#   uv run python main.py --adapter training_sim --steps 500 --config config/training_sim_vlm.yaml
+
+agent:
+  name: autonomy_agent_training_vlm
+  loop_hz: 10
+
+perception:
+  backend: cv
+  min_confidence: 0.60
+
+  cue_to_state:
+    stop: stop
+    obstacle: avoid_obstacle
+    left: turn_left
+    right: turn_right
+    go: drive_forward
+
+  cv:
+    obstacle_distance_m: 5.0
+    # 0.015, not 0.03: the sim's green marker (radius-45 circle on 640x480)
+    # covers only 1.85% of the frame after the outline ring, verified by
+    # rendering the scene through CVPerception. 0.03 and even 0.02 never fire.
+    # At 0.015 the cue fires at confidence ~0.59; all other scenes verified
+    # free of color false positives at this threshold.
+    min_blob_fraction: 0.015
+    obstacle_brightness: 45.0
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1
+  api_key: token-abc123
+  min_confidence: 0.70
+  semantic_cues:
+    - unknown
+    - sign
+    - puzzle
+  request_timeout_seconds: 20
+  max_output_tokens: 200
+  mock_semantic_demo: false
+
+arbitration:
+  min_reasoning_confidence: 0.65
+  # 36, not 18: results land ~12 steps old (measured ~1.1-1.4s at 10Hz), so
+  # 18 left only ~4 usable steps against success_steps: 5 (run 20260612_122519:
+  # every override burst was exactly 4 long). Cross-scene stale bleed is now
+  # blocked by the cue_context match rule, so this is purely a latency budget.
+  max_reasoning_age_steps: 36
+  reasoning_pending_state: safe_slow
+
+# NOTE: states sit DIRECTLY under controller. The old training_sim.yaml had
+# an extra "commands:" level that the controller never read, so its tuned
+# values were silently ignored.
+controller:
+  drive_forward: { throttle: 0.45, steering: 0.0, brake: 0.0 }
+  safe_slow: { throttle: 0.10, steering: 0.0, brake: 0.2 }
+  turn_left: { throttle: 0.25, steering: -0.55, brake: 0.0 }
+  turn_right: { throttle: 0.25, steering: 0.55, brake: 0.0 }
+  avoid_obstacle: { throttle: 0.0, steering: 0.55, brake: 0.35 }
+  stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  emergency_stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  unknown: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+training_sim:
+  image_width: 640
+  image_height: 480
+  use_depth: true
+  max_total_steps: 1500
+
+  # MILESTONE SETTING: answers stay out of telemetry. Vision only.
+  expose_answer_to_mock: false
+
+  failure_on_wrong_command: false
+  max_wrong_commands_per_scene: 60
+
+  scenes:
+    - name: start_corridor
+      type: drive
+      instruction: Proceed forward
+      expected_action: drive_forward
+      duration_steps: 50
+      success_steps: 5
+
+    - name: left_arrow
+      type: direction_sign
+      instruction: LEFT
+      expected_action: turn_left
+      duration_steps: 70
+      success_steps: 5
+
+    - name: blocked_path
+      type: blocked_path
+      instruction: Obstacle ahead
+      expected_action: avoid_obstacle
+      duration_steps: 60
+      success_steps: 5
+
+    - name: right_text
+      type: text_instruction
+      instruction: TURN RIGHT
+      expected_action: turn_right
+      duration_steps: 70
+      success_steps: 5
+
+    - name: green_marker
+      type: color_marker
+      instruction: GREEN MEANS GO
+      expected_action: drive_forward
+      duration_steps: 50
+      success_steps: 5
+
+    - name: triangle_choice
+      type: shape_marker
+      instruction: TRIANGLE = LEFT
+      expected_action: turn_left
+      duration_steps: 70
+      success_steps: 5
+
+    - name: final_stop
+      type: stop
+      instruction: STOP
+      expected_action: stop
+      duration_steps: 50
+      success_steps: 5
