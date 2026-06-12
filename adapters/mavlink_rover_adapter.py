@@ -228,6 +228,25 @@ class MavlinkRoverAdapter:
     def _open_video(self) -> None:
         if self.video_source == "none":
             return
+
+        if self.video_source == "gz":
+            # Pattern-B-with-camera: frames come over gz-transport, not
+            # MAVLink. UNTESTED without a live Gazebo; validate first with
+            # tools/test_gz_video.py. Config: mavlink.video_topic.
+            try:
+                from adapters.gz_video_source import GzVideoSource
+
+                topic = str(
+                    (self.config.get("mavlink", {}) or {}).get(
+                        "video_topic", "/camera"
+                    )
+                )
+                self._gz_source = GzVideoSource(topic=topic)
+            except Exception as exc:
+                print(f"[mavlink] gz video source failed: {exc!r}")
+                self._gz_source = None
+            return
+
         try:
             import cv2
 
@@ -299,6 +318,18 @@ class MavlinkRoverAdapter:
     # ---- runtime contract ---------------------------------------------------
 
     def get_frame(self) -> np.ndarray:
+        if getattr(self, "_gz_source", None) is not None:
+            frame = self._gz_source.latest()
+            if frame is not None:
+                return normalize_frame(
+                    frame=frame,
+                    width=self.image_width,
+                    height=self.image_height,
+                )
+            return blank_frame(
+                width=self.image_width, height=self.image_height
+            )
+
         if self._capture is not None:
             ok, frame = self._capture.read()
             if ok and frame is not None:
@@ -412,6 +443,11 @@ class MavlinkRoverAdapter:
         if self._capture is not None:
             try:
                 self._capture.release()
+            except Exception:
+                pass
+        if getattr(self, "_gz_source", None) is not None:
+            try:
+                self._gz_source.close()
             except Exception:
                 pass
         try:

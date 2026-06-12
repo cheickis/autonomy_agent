@@ -258,6 +258,16 @@ def flatten_step(row: dict[str, Any]) -> dict[str, Any]:
             latest_reasoning.get("frame_id"),
         ),
         "reasoning_age_steps": reasoning_age_steps,
+        "reasoning_cue_context": coalesce(
+            row.get("reasoning_cue_context"),
+            arbitration.get("reasoning_cue_context"),
+            latest_reasoning.get("cue_context"),
+        ),
+        "reasoning_latency_seconds": coalesce(
+            row.get("reasoning_latency_seconds"),
+            arbitration.get("reasoning_latency_seconds"),
+            latest_reasoning.get("latency_seconds"),
+        ),
         "reasoning_puzzle_type": reasoning_puzzle_type,
         "reasoning_risk": coalesce(
             row.get("reasoning_risk"),
@@ -880,6 +890,12 @@ def show_explanation_tab(df: pd.DataFrame) -> None:
                     "reasoning_puzzle_type": selected_row.get("reasoning_puzzle_type"),
                     "reasoning_risk": selected_row.get("reasoning_risk"),
                     "reasoning_age_steps": selected_row.get("reasoning_age_steps"),
+                    "reasoning_cue_context": selected_row.get(
+                        "reasoning_cue_context"
+                    ),
+                    "reasoning_latency_seconds": selected_row.get(
+                        "reasoning_latency_seconds"
+                    ),
                     "arbitration_reason": selected_row.get("arbitration_reason"),
                     "reasoning_reason": selected_row.get("reasoning_reason"),
                     "reasoning_observations": selected_row.get("reasoning_observations"),
