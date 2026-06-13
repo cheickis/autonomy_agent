@@ -1,97 +1,131 @@
 # Architecture
 
 How the autonomy agent is put together, and the algorithm behind each component.
-This documents the **current** build: a two-loop, vision-only system with a real
-local VLM. This is the version that completed the full training sim run on real
-pixels (no answer leaks, every override labeled `source=vllm_vlm`).
+This documents the **shipped two-loop build**: a fast rule-based control loop and
+a gated background reasoning loop, combined by an arbiter. (An earlier revision of
+this file described a single linear loop with a "target version" footnote. That
+target is now the system described here.)
 
-The whole system reduces to one sentence: **a fast rule-based loop drives at
-10 Hz and never blocks, while a background VLM interprets hard scenes and
-arbitration decides, every step, whose answer to trust.**
+The whole system reduces to one sentence: **read a frame, decide what to do,
+issue one command, log why, repeat** — with a vision-language model resolving the
+scenes the cheap rules cannot, and an arbiter deciding every tick whom to trust.
 
-## System overview
+---
 
-```mermaid
-flowchart TD
-    SIM["Simulator adapter<br/>frame + telemetry + depth"]
-    LOOP["Fast control loop (run_agent, 10 Hz)"]
-    PERC["Perception<br/>frame to cue + confidence"]
-    SM["State machine<br/>cue to fast state"]
-    GATE["Reasoning gate<br/>worth thinking about?"]
-    WORKER["Reasoning worker<br/>(background thread)"]
-    VLM["VLM reasoner<br/>Qwen2.5-VL-3B via vLLM :8001"]
-    RS[("ReasoningState<br/>latest result, locked")]
-    ARB["Arbitration<br/>fast state vs reasoning"]
-    CTRL["Controller<br/>state to joystick command"]
-    LOG[("JSONL log + frames<br/>full decision trace")]
+## 1. System architecture
 
-    SIM --> LOOP --> PERC --> SM --> ARB
-    PERC --> GATE -->|"submit frame"| WORKER --> VLM --> RS
-    RS -->|"latest"| ARB
-    ARB --> CTRL -->|"send_command"| SIM
-    LOOP --> LOG
-```
+Two loops run concurrently against one shared reasoning slot.
 
-Two properties matter most:
-
-1. **The fast loop never waits.** The VLM takes ~1.3 s per inference; the loop
-   ticks every 0.1 s. The worker runs in its own thread with a depth-1 queue
-   (newest frame wins) and exception isolation, so a slow or crashed inference
-   can never stall or kill control.
-2. **Steps are time.** `agent.loop_hz` rate-limits the loop, so
-   `max_reasoning_age_steps: 18` means a real 1.8 s freshness budget. Without
-   this, in-process sims spin at hundreds of Hz and every real VLM result
-   arrives "stale".
-
-## Fast loop, per step (`agent/main_loop.py`)
+The **fast loop** runs every tick at ~10 Hz and always emits a command. It never
+calls the VLM directly and never blocks. The **reasoning loop** runs in a
+background thread: it pulls selected frames off a queue, runs the VLM (seconds
+per call), and writes the answer into the shared `ReasoningState`. The fast loop's
+arbiter reads that slot each tick and decides whether to use it.
 
 ```mermaid
 flowchart TD
-    A["tick (rate-limited to loop_hz)"] --> B["mission status; stop if inactive"]
-    B --> C["read frame, telemetry, optional depth"]
-    C --> D["perception: cue + confidence"]
-    D --> E["state machine: fast state"]
-    D --> F{"reasoning gate fires?"}
-    F -->|yes| G["submit frame to worker<br/>(non-blocking)"]
-    F -->|no| H
-    G --> H["arbitrate fast state vs latest reasoning"]
-    E --> H
-    H --> I["controller: state to command"]
-    I --> J["send command to adapter"]
-    J --> K["save frame, log full step trace"]
-    K -->|"sleep remainder of tick"| A
+    SIM["Simulator + adapter<br/>get_frame / get_telemetry / send_command"]
+    CFG[("Config (YAML)<br/>thresholds, cue map, commands")]
+    LOG[("Event logger<br/>JSONL + annotated frame per step")]
+
+    subgraph FAST["FAST CONTROL LOOP  (run_agent, ~10 Hz, never blocks)"]
+        direction TB
+        PERC["Perception<br/>frame to cue + confidence"]
+        SM["State machine<br/>cue to driving state"]
+        GATE{"Reasoning gate<br/>worth escalating?"}
+        ARB["Arbitration<br/>fast state vs VLM answer"]
+        CTRL["Controller<br/>state to joystick command"]
+    end
+
+    subgraph SLOW["REASONING LOOP  (background thread)"]
+        direction TB
+        Q[["Queue (maxsize 1)<br/>latest frame wins"]]
+        WORK["Reasoning worker<br/>exception-isolated, restarts"]
+        VLM["VLMReasoner<br/>Qwen2.5-VL via vLLM"]
+    end
+
+    RSTATE[("ReasoningState<br/>latest answer + cue_context<br/>+ confidence + age + latency")]
+
+    SIM --> PERC --> SM --> ARB --> CTRL -->|send_command| SIM
+    PERC --> GATE
+    GATE -->|escalate| Q --> WORK --> VLM --> RSTATE
+    RSTATE -.->|read each tick| ARB
+    CFG -.-> SM
+    CFG -.-> GATE
+    CFG -.-> ARB
+    CFG -.-> CTRL
+    ARB --> LOG
+
+    classDef slow fill:#1B2A4A,stroke:#38BDF8,color:#E6EDF7;
+    classDef fast fill:#16213A,stroke:#34D399,color:#E6EDF7;
+    class PERC,SM,GATE,ARB,CTRL fast;
+    class Q,WORK,VLM slow;
 ```
 
-## Perception (`agent/perception.py`)
+The adapter is the only component that knows how to talk to a specific simulator
+or vehicle. Everything downstream of `get_frame` is target-agnostic.
 
-Two backends behind one seam, selected by `perception.backend` in config:
+---
 
-- **mock**: reads the cue from telemetry. Development plumbing only; cannot
-  work on a real sim and must never be presented as vision.
-- **cv**: real pixel work. Geometry and gating, not semantics; its job is to
-  catch the easy cases fast and to say "unknown" honestly so the VLM gate fires.
+## 2. The fast control loop, step by step
+
+One synchronous pass per tick. The reasoning loop is fed but never waited on.
 
 ```mermaid
 flowchart TD
-    F["frame (+ optional depth)"] --> D{"depth available and<br/>nearest &lt; obstacle_distance_m?"}
-    D -->|yes| OBS["cue = obstacle<br/>(conf 0.70 to 0.98 by closeness)"]
-    D -->|"no depth"| B{"dark mass fills<br/>lower-center view?"}
-    B -->|yes| OBS
-    D -->|"depth clear"| C
-    B -->|no| C{"largest strong color blob<br/>&gt;= min_blob_fraction?"}
-    C -->|yes| CUE["cue from color_to_cue map<br/>red stop, green go, blue left, yellow right<br/>conf = 0.5 + 5 x blob fraction"]
-    C -->|no| U["cue = unknown (0.30)<br/>which trips the VLM gate"]
+    A["Each tick (~10 Hz)"] --> B["Read frame + telemetry (adapter)"]
+    B --> C["Perception: frame to cue + confidence"]
+    C --> D["State machine: cue to fast state"]
+    C --> E{"Gate: escalate to VLM?"}
+    E -->|yes| F["Submit frame to reasoning queue<br/>(non-blocking)"]
+    E -->|no| G["(skip)"]
+    D --> H["Arbitration: combine fast state<br/>with latest VLM answer"]
+    F -.-> H
+    H --> I["Controller: state to command"]
+    I --> J["send_command to adapter"]
+    J --> K["Log step: decision, source, reason, frame"]
+    K -->|next tick| A
 ```
 
-Tuning note: `min_blob_fraction` is 0.015 in the training sim config because
-the green marker covers only 1.85% of the frame (verified empirically by
-running the renderer through CVPerception; see `tools/green_marker_repro.py`).
+---
 
-## State machine (`agent/state_machine.py`)
+## 3. Perception (`agent/perception.py`)
 
-Confidence gate, then a config-driven cue-to-state map
-(`perception.cue_to_state`, remappable in YAML on event day). Anything below
-`perception.min_confidence` or unmapped falls to `safe_slow`.
+Computes cheap pixel statistics and maps them to a **cue** with a confidence. The
+CV backend reads real pixels (color blobs, brightness, left/right asymmetry,
+depth); a mock backend is available for plumbing runs. If nothing matches, the cue
+is `unknown` at low confidence, which is the signal that the scene needs the VLM.
+
+```mermaid
+flowchart TD
+    F["frame (+ optional depth)"] --> X["compute features:<br/>color blobs, brightness,<br/>L/R asymmetry, depth"]
+    X --> R["apply CV rules in priority order"]
+    R --> Y{"a rule matched?"}
+    Y -->|yes| C["cue = stop / obstacle / left / right / go<br/>with rule confidence"]
+    Y -->|no| U["cue = unknown (low confidence)"]
+```
+
+Perception is deliberately cheap and **never decides the hard cases itself**. It
+either recognizes a clear physical cue (an obstacle, a stop) or defers to the VLM
+by emitting `unknown`.
+
+---
+
+## 4. State machine (`agent/state_machine.py`)
+
+A confidence gate, then a config-driven cue-to-state map. Below threshold, or for
+any unmapped cue, the state is `safe_slow`. All field access is defensive so a
+single malformed packet from a real adapter cannot crash the loop.
+
+```mermaid
+flowchart TD
+    I["cue + confidence"] --> C{"confidence &gt;= perception.min_confidence?"}
+    C -->|no| SS["safe_slow"]
+    C -->|yes| M["look up cue in cue_to_state map"]
+    M --> H{"cue in map?"}
+    H -->|yes| ST["mapped state"]
+    H -->|no| SS
+```
 
 | cue | state |
 |-----|-------|
@@ -100,146 +134,166 @@ Confidence gate, then a config-driven cue-to-state map
 | left | turn_left |
 | right | turn_right |
 | go | drive_forward |
-| unknown / unmapped / low confidence | safe_slow |
+| unknown / low confidence | safe_slow |
 
-## Reasoning gate (`agent/reasoning_gate.py`)
+The map lives in `perception.cue_to_state` in YAML so the real sim's cue
+vocabulary can be remapped on event day without editing code.
 
-Decides whether the current frame is worth a slow, expensive VLM call:
+---
 
-- cue is semantic (`unknown`, `sign`, `puzzle`) -> yes
-- perception confidence below `reasoning.min_confidence` -> yes
-- otherwise -> no
+## 5. Reasoning gate (`agent/reasoning_gate.py`)
 
-The two confidence thresholds are different knobs: `reasoning.min_confidence`
-gates **escalation to** the VLM; `arbitration.min_reasoning_confidence` gates
-**acceptance of** its answer.
+Decides whether a frame is worth a VLM call. The VLM is expensive, so most frames
+should not escalate. A frame escalates if **either**:
 
-## VLM reasoner (`agent/reasoner.py`)
-
-Providers: `vllm` (real: Qwen2.5-VL-3B on port 8001; port 8000 belongs to the
-organizers' sim), `mock` (deterministic, for tests), `disabled`.
-
-The prompt is **whitelist-only**: telemetry contributes `step`, `speed`,
-`heading` and perception contributes `cue`, `confidence`, `backend`. Nothing
-else can enter, because raw telemetry leaked scene names during development and
-a correct answer read from text proves nothing about visual reasoning. The JSON
-schema in the prompt is placeholder-only with explicit "never copy these
-placeholders" and "do not invent signs" rules (a filled-in example caused the
-3B model to parrot it on weak-evidence frames).
-
-Every result is stamped with provenance (`source`), the cue it was computed for
-(`cue_context`), and measured `latency_seconds`. Malformed output, timeouts, and
-server errors all return structured unavailable results; nothing throws into
-the worker.
-
-## Arbitration (`agent/arbitration.py`)
-
-The trust decision, every step:
+- the cue is a *semantic* cue (`unknown`, `sign`, `puzzle` by default), or
+- perception confidence is below `reasoning.min_confidence` (default 0.70).
 
 ```mermaid
 flowchart TD
-    A["fast state + latest reasoning"] --> S{"fast state is safety-critical?<br/>stop / avoid_obstacle / emergency_stop"}
-    S -->|yes| SAFE["keep fast state<br/>safety_state_has_priority"]
-    S -->|no| V{"result available and<br/>action valid?"}
-    V -->|no| P
-    V -->|yes| CF{"confidence &gt;=<br/>min_reasoning_confidence?"}
-    CF -->|no| P
-    CF -->|yes| CTX{"cue_context matches<br/>the live cue?"}
-    CTX -->|no| P
-    CTX -->|yes| AGE{"age &lt;=<br/>max_reasoning_age_steps?"}
-    AGE -->|no| P
-    AGE -->|yes| OV["reasoning_override:<br/>use the VLM's action"]
-    P{"was reasoning requested<br/>this step?"}
-    P -->|yes| HOLD["hold at safe_slow<br/>holding_for_reasoning:why"]
-    P -->|no| FAST["keep fast state<br/>(named rejection reason)"]
+    I["perception cue + confidence"] --> EN{"reasoning enabled?"}
+    EN -->|no| NO["do not call VLM"]
+    EN -->|yes| SEM{"cue is a semantic cue?"}
+    SEM -->|yes| YES["escalate to VLM"]
+    SEM -->|no| CONF{"confidence &lt; reasoning.min_confidence?"}
+    CONF -->|yes| YES
+    CONF -->|no| NO
 ```
 
-Priority order: **safety beats reasoning, context beats freshness, and when in
-doubt the agent slows down and thinks** rather than racing past a puzzle. Every
-rejection carries a named reason (`reasoning_context_mismatch`,
-`reasoning_result_too_old`, ...) that flows into logs, the dashboard, and the
-plain-language `decision_explanation`.
+Note the two thresholds are **different and intentional**:
+`reasoning.min_confidence` (0.70) gates *escalation to* the VLM here;
+`arbitration.min_reasoning_confidence` (0.65) gates *acceptance of* the VLM's
+answer later. They are orthogonal knobs.
 
-Known limitation: cue granularity is coarse. Two different puzzles that both
-cue `unknown` will pass the context check, so a stale cross-scene override can
-still slip through inside the age window; the age check is the backstop.
+---
 
-## Controller (`agent/controller.py`)
+## 6. Reasoning loop (`agent/reasoning_worker.py`, `agent/reasoner.py`)
 
-State to joystick command (`throttle` 0..1, `steering` -1..1, `brake` 0..1)
-from `controller:` in config, with built-in fallbacks and a hard safety clamp:
-`safe_slow` can never exceed 0.1 throttle regardless of config mistakes.
-Config note: states sit **directly** under `controller:`; an extra `commands:`
-level is silently ignored.
+A background thread consuming a size-1 queue (newest frame wins; the vehicle
+should reason about *now*, not a backlog). The worker is **exception-isolated**: a
+single bad frame logs and is skipped, it never kills the thread. On startup the
+reasoner pings the vLLM server and prints a loud, non-fatal banner if it is
+unreachable or serving the wrong model.
 
-## Mission memory and explanations
+```mermaid
+flowchart TD
+    SUB["fast loop submits frame<br/>(drops oldest if full)"] --> Q[["Queue (maxsize 1)"]]
+    Q --> W["worker: pop frame"]
+    W --> TRY{"VLM call"}
+    TRY -->|ok| PUB["write ReasoningState:<br/>action, reason, confidence,<br/>cue_context, latency, frame_id"]
+    TRY -->|exception| LOGE["log error, skip frame,<br/>thread stays alive"]
+    PUB --> W
+    LOGE --> W
+```
 
-`mission_memory.py` keeps short-term, fully inspectable state (event-based
-counters: a turn held for 10 steps is one turn, not ten) and infers a mission
-phase. `mission_planner.py` turns each step's arbitration outcome into one
-plain-language `decision_explanation` sentence, including the hold and
-context-mismatch cases. No ML, no hidden state; this is the explainability
-layer the judging weights.
+The VLM returns a structured decision: an action, a plain-language reason, a
+confidence, observations, and a risk level. The prompt is fed a **telemetry
+whitelist** only (step, speed, heading, plus the CV cue and its confidence), never
+any ground-truth answer.
 
-## Logging
+---
 
-One JSONL event per step with the full trace: telemetry, perception, raw and
-final state, arbitration reason, reasoning action / confidence / source / age /
-latency / cue_context, mission context, command, `loop_dt_seconds`, and the
-saved frame path. The encoder is numpy-safe. Provenance is never inferred
-downstream: the dashboard and CSV display the logged `source` or say it is
-unknown.
+## 7. Arbitration (`agent/arbitration.py`)
 
-## Adapters
+The heart of the system. Every tick it chooses among the safety state, the VLM
+answer, and the cautious fallback, and records why.
 
-`adapters/base.py` defines the contract every adapter satisfies:
-`get_frame / get_telemetry / send_command / get_mission_status`
-(+ optional `get_depth`, `close`).
+```mermaid
+flowchart TD
+    A["fast state + ReasoningState snapshot"] --> SAFE{"fast state is a<br/>safety state?<br/>(stop / avoid_obstacle / emergency_stop)"}
+    SAFE -->|yes| US["use safety state<br/>reason = safety_state_has_priority"]
+    SAFE -->|no| AVAIL{"a VLM answer exists?"}
+    AVAIL -->|no| H1["safe_slow<br/>no_reasoning_available"]
+    AVAIL -->|yes| FRESH{"answer age &lt;= max_reasoning_age_steps?"}
+    FRESH -->|no| H2["safe_slow<br/>(stale, falls to no_reasoning_available)"]
+    FRESH -->|yes| CTX{"answer cue_context == live cue?"}
+    CTX -->|no| H3["safe_slow<br/>reasoning_context_mismatch"]
+    CTX -->|yes| CONF{"confidence &gt;= min_reasoning_confidence?"}
+    CONF -->|no| H4["safe_slow<br/>reasoning_confidence_too_low"]
+    CONF -->|yes| OV["override with VLM action<br/>reason = reasoning_override<br/>source = vllm_vlm"]
+```
 
-| Adapter | Purpose |
-|---------|---------|
-| `mock_adapter.py` | Synthetic scenarios for tests and the demo pipeline |
-| `training_sim_adapter.py` | Rendered visual-puzzle scenes (signs, text, color/shape markers, obstacles); answers recoverable only from pixels; HUD paints the step count only (answer-leak guard) |
-| `http_sim_adapter.py` | Pattern A organizers' dialect: FastAPI on :8000, X-API-Key, polling feed; every path and JSON key config-driven so event day means editing YAML, not code |
-| `mavlink_rover_adapter.py` | Pattern B organizers' dialect: ArduPilot SITL over pymavlink. Rover MANUAL_CONTROL uses y=steering, z=throttle (verified against ArduPilot source); every bring-up stage confirms its own action and fails with a named reason |
-| `carla_adapter.py` | CARLA 0.9.x with RGB + depth + collision sensor, synchronous mode |
-| `hackathon_adapter.py` | Skeleton for an unknown event-day API |
+The **context-match** rule is the subtle one. A VLM call started while the camera
+saw scene A can land several ticks later, by which time the vehicle may be looking
+at scene B. Each answer carries the `cue_context` it was computed under; if that
+no longer matches the live cue, the answer is rejected by name rather than applied
+to the wrong scene. The acceptance age window is tuned to the measured VLM latency
+(~1.1 to 1.4 s at 10 Hz, so answers land ~12 ticks old) against the scene success
+window.
 
-## Tools
+---
 
-| Tool | Purpose |
-|------|---------|
-| `tools/test_reasoner.py` | Standalone VLM harness, 4 synthetic scenes; run all 4, never one (single-scene tests hid the prompt-anchoring bug); prints recommended `max_reasoning_age_steps` from measured latency |
-| `tools/replay_run.py` | Read-only step-by-step replay of a recorded log (full or compact, paced, filterable); never launches an agent |
-| `tools/run_demo.py` | Demo + summary + optional CSV export + optional replay |
-| `tools/summarize_run.py` | Aggregate counts for a run log |
-| `tools/export_run_csv.py` | Judge-facing CSV including reasoning source, cue context, latency |
-| `tools/validate_adapter.py` | Runs an adapter and checks the runtime contract on the produced log |
-| `tools/preview_training_sim.py` | One frame per scene without running the agent |
-| `tools/green_marker_repro.py` | Deterministic perception-threshold repro |
+## 8. Controller (`agent/controller.py`)
 
-## Hard principles
+Turns the arbitrated state into a joystick command, preferring per-state values
+from config and falling back to built-in defaults.
 
-- No hard-coded puzzle answers; answers are only recoverable from pixels.
-- `expected_action` never appears in telemetry the agent reads; the VLM prompt
-  whitelists telemetry keys.
-- Mock and oracle output is never dressed up as visual reasoning; provenance is
-  labeled honestly in every log row, dashboard card, and CSV row.
-- Explainability is a first-class deliverable, not an afterthought.
-- Structural fixes before cosmetic ones; every bring-up step verifies its own
-  action.
+```mermaid
+flowchart TD
+    I["arbitrated state (+ config)"] --> C{"config defines this state?"}
+    C -->|yes| CF["use config command"]
+    C -->|no| FB["built-in fallback"]
+    CF --> OUT["throttle, steering, brake"]
+    FB --> OUT
+```
 
-## Known gaps
+Adapters translate this generic command to their target. The MAVLink rover adapter,
+for example, maps it to `MANUAL_CONTROL` axes and clamps brake-dominant commands to
+a stop (never reverse) unless `allow_reverse` is explicitly set.
 
-- No gz-transport video source in the mavlink adapter (needed only if the
-  event is Pattern B **with** a camera; the Calgary stack has none).
-- No hold-expiry fallback: a dead vLLM server plus a persistent semantic cue
-  holds at `safe_slow` indefinitely (visible in logs via named reasons; no
-  startup health check in the reasoner yet).
-- Cue-context granularity is coarse (see Arbitration).
-- `training_sim` scene `duration_steps` is loaded but unused (scenes advance on
-  success streak or wrong-command budget).
-- `logging.*` config keys (`log_dir`, `frame_dir`, `save_frames`, `enabled`)
-  are not yet wired into the loggers; defaults happen to match.
-- Adapters do not formally inherit the `SimulatorAdapter` ABC; the runtime
-  contract is enforced by `tools/validate_adapter.py` instead.
+---
+
+## 9. Logging and explainability (`agent/logger.py`, `dashboard/`)
+
+Every tick writes one JSONL row and, when enabled, an annotated frame. Each row
+carries the decision, the **source** (`vllm_vlm` / rules / safety, never inferred),
+the arbitration reason, a plain-language explanation, and the VLM's confidence,
+age, latency, and `cue_context`. The Streamlit dashboard and `tools/replay_run.py`
+read these logs so any single decision can be audited after the run: the frame, the
+reasoning, and why the answer was used or rejected.
+
+---
+
+## 10. Module map
+
+| File | Responsibility |
+|------|----------------|
+| `main.py` | Entry point; args, config, launches the loop |
+| `agent/main_loop.py` | The fast control loop and orchestration |
+| `agent/perception.py` | frame to cue + confidence (CV and mock backends) |
+| `agent/state_machine.py` | cue to driving state (config-driven, defensive) |
+| `agent/reasoning_gate.py` | whether a frame escalates to the VLM |
+| `agent/reasoning_worker.py` | background thread, queue, exception isolation |
+| `agent/reasoner.py` | VLM client, prompt, startup health check |
+| `agent/reasoning_state.py` | the shared latest-answer slot |
+| `agent/arbitration.py` | combines fast state and VLM answer per tick |
+| `agent/controller.py` | state to joystick command |
+| `agent/mission_memory.py` | mission phase and event counters |
+| `agent/logger.py` | JSONL event log + annotated frames |
+| `adapters/base.py` | `SimulatorAdapter` interface |
+| `adapters/training_sim_adapter.py` | built-in visual-puzzle sim |
+| `adapters/http_sim_adapter.py` | FastAPI HTTP sim |
+| `adapters/mavlink_rover_adapter.py` | ArduPilot SITL rover over MAVLink |
+| `adapters/gz_video_source.py` | gz-transport camera ingest (Pattern B) |
+| `adapters/carla_adapter.py` | CARLA (scaffolded) |
+| `dashboard/app.py` | decision dashboard |
+
+---
+
+## 11. Known gaps and roadmap
+
+- **Coarse cue granularity.** When two adjacent scenes both present as `unknown`,
+  a VLM answer can briefly apply to the wrong one before self-correcting. Bounded
+  and observed (~15 ticks in milestone runs); documented, not yet eliminated.
+- **Aerial vehicle.** A ground rover is proven end to end. A copter is the same
+  adapter pattern (connect, mode, arm, command loop, safe disarm-on-close) in
+  GUIDED mode with takeoff/hover/land; it is a roadmap item, deliberately not
+  built pre-event to avoid shipping an unproven flight-control path.
+- **Multi-vehicle collaboration.** The seam exists (one adapter per vehicle); a
+  scout/executor pairing with `vehicle_id` / `vehicle_type` in logs is roadmap.
+- **Gazebo GPU rendering.** On the dev laptop Gazebo fell back to CPU rendering,
+  throttling the lockstep sim; the agent's camera ingest itself is validated
+  (frames received and decoded from the live gimbal camera). Apply GPU offload at
+  the venue.
+- **Stronger reasoner.** The reasoner is a config line; a larger or faster VLM
+  drops in with zero architecture change.

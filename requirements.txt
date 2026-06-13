@@ -1,0 +1,44 @@
+# Autonomy Agent — Python dependencies
+#
+# Pinned with lower bounds (>=) rather than exact pins: these are the versions
+# the project is known to run on; newer patch releases are fine. The project is
+# managed with uv (see pyproject.toml); this file mirrors the runtime deps for
+# pip users and for environments without uv.
+#
+# Install:  pip install -r requirements.txt
+#       or: uv sync
+
+# --- core runtime (agent + adapters) ---
+numpy>=1.24
+opencv-python>=4.5            # cv2: frame decode, color conversion, annotation,
+                              #      GStreamer capture backend (udp video source)
+PyYAML>=6.0                   # config loading (import yaml)
+requests>=2.28               # http_sim adapter + vLLM startup health check
+                              # (the reasoner itself uses stdlib urllib, no dep)
+
+# --- dashboard + analysis tools ---
+streamlit>=1.30              # decision dashboard (dashboard/app.py)
+pandas>=2.0                  # dashboard tables, run summaries
+altair>=5.0                  # dashboard charts
+
+# --- tests ---
+pytest>=7.4
+
+# ---------------------------------------------------------------------------
+# NOT INSTALLABLE VIA PIP — required only for specific targets, documented here
+# so the environment is reproducible. Install via the system package manager.
+# ---------------------------------------------------------------------------
+#
+# vLLM reasoning server (separate process, needs the GPU; run from its own env):
+#   pip install vllm        # in a dedicated environment, not this one
+#   serves Qwen/Qwen2.5-VL-3B-Instruct on port 8001
+#
+# Gazebo camera ingest (adapters/gz_video_source.py, Pattern B only):
+#   apt install python3-gz-transport13 python3-gz-msgs10   # Harmonic / gz 8.x
+#   These bindings are built for the system python (3.10 on Jammy), are NOT on
+#   PyPI, and require PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python at runtime.
+#   Run the validator with system python3.10, not inside the uv venv.
+#
+# ArduPilot MAVLink (adapters/mavlink_rover_adapter.py):
+#   pip install pymavlink   # only if driving a real/SITL vehicle
+#   (left out of the core list so a vision-only install stays lean)
