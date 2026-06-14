@@ -66,6 +66,7 @@ class MavlinkCopterAdapter:
         self.wait_for_gps = bool(c.get("wait_for_gps", True))
         self.mode_timeout = float(c.get("mode_timeout_seconds", 10.0))
         self.arm_timeout = float(c.get("arm_timeout_seconds", 20.0))
+        self.ekf_ready_timeout = float(c.get("ekf_ready_timeout_seconds", 30.0))
         self.takeoff_alt = float(c.get("takeoff_alt_m", 5.0))
         self.takeoff_timeout = float(c.get("takeoff_timeout_seconds", 30.0))
         self.max_steps = int(c.get("max_steps", 10000))
@@ -166,17 +167,84 @@ class MavlinkCopterAdapter:
                    f"{mode_name} not confirmed within {self.mode_timeout}s.")
         return False
 
+    def _wait_ekf_ready(self) -> bool:
+        """Wait for the EKF to report a healthy estimate before arming.
+
+        GUIDED denies arming until the estimator is ready, which is why arming
+        the instant GPS locks fails on a copter (the rover has no such check).
+        GPS flights need an absolute fix; the GPS-denied event relies on the
+        relative (optical-flow) estimate only. Best effort: returns True on
+        healthy flags, False on timeout, in which case the caller still attempts
+        to arm and surfaces whatever pre-arm reason the autopilot reports.
+        """
+        m = self.mavutil.mavlink
+        att = getattr(m, "EKF_ATTITUDE", 1)
+        vel = getattr(m, "EKF_VELOCITY_HORIZ", 2)
+        pos_rel = getattr(m, "EKF_POS_HORIZ_REL", 8)
+        pos_abs = getattr(m, "EKF_POS_HORIZ_ABS", 16)
+        needed = att | vel | (pos_abs if self.wait_for_gps else pos_rel)
+
+        print("[copter] waiting for EKF...")
+        deadline = time.time() + self.ekf_ready_timeout
+        while time.time() < deadline:
+            msg = self.mav.recv_match(
+                type="EKF_STATUS_REPORT", blocking=True, timeout=1.0
+            )
+            if msg is None:
+                continue
+            if (int(msg.flags) & needed) == needed:
+                print("[copter] EKF ready")
+                return True
+        print("[copter] EKF wait timed out; attempting arm anyway")
+        return False
+
     def _arm(self) -> bool:
+        # A copter must not arm before the EKF settles, or GUIDED denies it.
+        self._wait_ekf_ready()
+
         print("[copter] arming...")
         try:
             self.mav.arducopter_arm()
-            self.mav.motors_armed_wait()
         except Exception as exc:
             self._fail("arm_failed", f"{exc!r}")
             return False
-        self._armed = True
-        print("[copter] armed")
-        return True
+
+        # Wait for the armed flag, surface any pre-arm reason instead of hanging,
+        # and re-issue arm periodically in case the first request landed while
+        # the autopilot was still finishing pre-arm.
+        deadline = time.time() + self.arm_timeout
+        last_retry = time.time()
+        last_prearm = ""
+        while time.time() < deadline:
+            st = self.mav.recv_match(
+                type="STATUSTEXT", blocking=False, timeout=0.0
+            )
+            if st is not None:
+                text = str(getattr(st, "text", "")).strip()
+                if text and text != last_prearm:
+                    print(f"[copter] {text}")
+                    last_prearm = text
+
+            hb = self.mav.recv_match(type="HEARTBEAT", blocking=True, timeout=1.0)
+            if hb is not None and (
+                hb.base_mode & self.mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+            ):
+                self._armed = True
+                print("[copter] armed (confirmed)")
+                return True
+
+            if time.time() - last_retry > 3.0:
+                self.mav.arducopter_arm()
+                last_retry = time.time()
+
+        self._fail(
+            "arm_timeout",
+            f"not armed within {self.arm_timeout}s. "
+            f"Last pre-arm message: {last_prearm or 'none'}. "
+            "EKF may still be settling, or a pre-arm check is failing; raise "
+            "arm_timeout_seconds / ekf_ready_timeout_seconds, or fix the check.",
+        )
+        return False
 
     def _takeoff(self) -> bool:
         print(f"[copter] takeoff to {self.takeoff_alt} m...")

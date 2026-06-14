@@ -83,6 +83,12 @@ class _FakeMav:
                                    get_type=lambda: "VFR_HUD")
         if type == "GPS_RAW_INT":
             return SimpleNamespace(fix_type=3, get_type=lambda: "GPS_RAW_INT")
+        if type == "EKF_STATUS_REPORT":
+            # All flags healthy: the EKF-ready wait returns immediately.
+            return SimpleNamespace(flags=0xFFFF,
+                                   get_type=lambda: "EKF_STATUS_REPORT")
+        if type == "STATUSTEXT":
+            return None
         return None
 
     def close(self):
