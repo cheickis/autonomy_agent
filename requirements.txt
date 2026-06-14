@@ -21,6 +21,8 @@ streamlit>=1.30              # decision dashboard (dashboard/app.py)
 pandas>=2.0                  # dashboard tables, run summaries
 altair>=5.0                  # dashboard charts
 
+#----ROS------
+roslibpy>=1.5
 # --- tests ---
 pytest>=7.4
 

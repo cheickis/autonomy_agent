@@ -48,6 +48,16 @@ def build_adapter(adapter_name: str, config: dict[str, Any]):
 
         return MavlinkRoverAdapter(config=config)
 
+    if adapter_name == "mavlink_copter":
+        from adapters.mavlink_copter_adapter import MavlinkCopterAdapter
+
+        return MavlinkCopterAdapter(config=config)
+
+    if adapter_name == "ros_rover":
+        from adapters.ros_rover_adapter import RosRoverAdapter
+
+        return RosRoverAdapter(config=config)
+
     raise ValueError(f"Unknown adapter: {adapter_name}")
 
 
@@ -60,7 +70,16 @@ def parse_args() -> argparse.Namespace:
         "--adapter",
         type=str,
         default="mock",
-        choices=["mock", "carla", "hackathon", "training_sim", "http", "mavlink"],
+        choices=[
+            "mock",
+            "carla",
+            "hackathon",
+            "training_sim",
+            "http",
+            "mavlink",
+            "mavlink_copter",
+            "ros_rover",
+        ],
         help="Adapter backend to use.",
     )
 

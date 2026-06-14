@@ -1,0 +1,97 @@
+# config/ros_rover.yaml
+#
+# PHYSICAL GREEN ROVER over ROS2 (Humble) via rosbridge_server + roslibpy.
+# Brain is the same vehicle-agnostic VLM stack as the copter config; only the
+# ros_rover block is rover-specific. The adapter scales throttle by max_linear
+# and steering by max_angular, publishes geometry_msgs/Twist on /cmd_vel, reads
+# speed from /odom, and decodes the RealSense compressed color topic.
+#
+# Bring-up on the ROVER (Jetson):
+#   ros2 launch rover_driver challenge_bringup.launch.py
+# Then on the LAPTOP set rosbridge_host below to the rover IP and run:
+#   uv run python main.py --adapter ros_rover --steps 200 --config config/ros_rover.yaml
+#
+# SAFETY: first run with the wheels OFF THE GROUND. max_linear is intentionally
+# low. allow_reverse false means brake clamps to STOP, never reverse. The driver
+# also has a 0.5s cmd_vel watchdog that zeros the motors if commands stop.
+
+agent:
+  name: autonomy_agent_ros_rover
+  loop_hz: 10
+
+perception:
+  backend: cv
+  min_confidence: 0.60
+
+  cue_to_state:
+    stop: stop
+    obstacle: avoid_obstacle
+    left: turn_left
+    right: turn_right
+    go: drive_forward
+
+  cv:
+    obstacle_distance_m: 5.0
+    # Conservative on a real RealSense frame so stray color does not fire a
+    # false cue; uncertain scenes fall through to the VLM. Recalibrate against
+    # the real camera once you see live frames in the dashboard.
+    min_blob_fraction: 0.03
+    obstacle_brightness: 45.0
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1
+  api_key: token-abc123
+  min_confidence: 0.70
+  semantic_cues:
+    - unknown
+    - sign
+    - puzzle
+  request_timeout_seconds: 20
+  max_output_tokens: 200
+  mock_semantic_demo: false
+
+arbitration:
+  min_reasoning_confidence: 0.65
+  max_reasoning_age_steps: 36
+  reasoning_pending_state: safe_slow
+
+# Vehicle-agnostic normalized commands. throttle scales by max_linear,
+# steering by max_angular, brake -> stop.
+controller:
+  drive_forward: { throttle: 0.45, steering: 0.0, brake: 0.0 }
+  safe_slow: { throttle: 0.10, steering: 0.0, brake: 0.2 }
+  turn_left: { throttle: 0.25, steering: -0.55, brake: 0.0 }
+  turn_right: { throttle: 0.25, steering: 0.55, brake: 0.0 }
+  avoid_obstacle: { throttle: 0.0, steering: 0.55, brake: 0.35 }
+  stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  emergency_stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  unknown: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+ros_rover:
+  rosbridge_host: "192.168.1.50" # <-- SET to the rover's IP
+  rosbridge_port: 9090
+  connect_timeout_seconds: 15.0
+  cmd_vel_topic: "/cmd_vel"
+  odom_topic: "/odom"
+  battery_topic: "/battery"
+  color_topic: "/camera/camera/color/image_raw/compressed"
+  max_linear: 0.25 # m/s at throttle 1.0 (slow, indoor-safe)
+  max_angular: 1.0 # rad/s at steering 1.0
+  allow_reverse: false # brake clamps to STOP, never reverse
+  image_width: 640
+  image_height: 480
+  max_steps: 10000

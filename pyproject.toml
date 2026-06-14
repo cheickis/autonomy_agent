@@ -9,6 +9,7 @@ dependencies = [
     "pyyaml",
     "opencv-python",
     "altair>=6.2.1",
+    "roslibpy>=2.0.0",
 ]
 
 [project.optional-dependencies]

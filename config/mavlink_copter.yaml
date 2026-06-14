@@ -1,0 +1,107 @@
+# config/mavlink_copter.yaml
+#
+# COPTER over the organizers' ArduPilot SITL + Gazebo Harmonic + pymavlink stack.
+# The brain (perception / reasoning / arbitration / controller) is identical to
+# the milestone training_sim_vlm config, because it is vehicle-agnostic. Only the
+# body (the mavlink block) is copter-specific.
+#
+# The adapter makes the copter look like a rover to the agent: it takes off, holds
+# altitude, and maps throttle -> body forward velocity, steering -> yaw rate,
+# brake -> hover. The agent never sees altitude.
+#
+# Run (control-only first, camera off):
+#   uv run python main.py --adapter mavlink_copter --steps 200 --config config/mavlink_copter.yaml
+
+agent:
+  name: autonomy_agent_copter
+  loop_hz: 10
+
+perception:
+  backend: cv
+  min_confidence: 0.60
+
+  cue_to_state:
+    stop: stop
+    obstacle: avoid_obstacle
+    left: turn_left
+    right: turn_right
+    go: drive_forward
+
+  cv:
+    obstacle_distance_m: 5.0
+    # 0.03, not the training-sim's 0.015: that value was tuned to one specific
+    # green circle. On the real Gazebo camera, default conservative so stray
+    # color does not fire a false cue; uncertain scenes fall through to the VLM.
+    # RECALIBRATE against the real renderer once you have live frames from the real camera.
+    min_blob_fraction: 0.03
+    obstacle_brightness: 45.0
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1
+  api_key: token-abc123
+  min_confidence: 0.70
+  semantic_cues:
+    - unknown
+    - sign
+    - puzzle
+  request_timeout_seconds: 20
+  max_output_tokens: 200
+  mock_semantic_demo: false
+
+arbitration:
+  min_reasoning_confidence: 0.65
+  # 36 carries over from the milestone (Qwen on 8001, ~1.3s at 10Hz). Same model
+  # and loop rate here, so it holds; retune if you change either.
+  max_reasoning_age_steps: 36
+  reasoning_pending_state: safe_slow
+
+# Vehicle-agnostic normalized commands. The copter adapter scales throttle by
+# max_speed_mps and steering by max_yaw_rate_rps below. brake -> hover.
+controller:
+  drive_forward: { throttle: 0.45, steering: 0.0, brake: 0.0 }
+  safe_slow: { throttle: 0.10, steering: 0.0, brake: 0.2 }
+  turn_left: { throttle: 0.25, steering: -0.55, brake: 0.0 }
+  turn_right: { throttle: 0.25, steering: 0.55, brake: 0.0 }
+  avoid_obstacle: { throttle: 0.0, steering: 0.55, brake: 0.35 }
+  stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  emergency_stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  unknown: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+mavlink:
+  connection: "mcast:"            # matches sim_vehicle --mcast
+  heartbeat_timeout_seconds: 15
+  # true flies against the GPS-enabled voice-driven-uxs stack today.
+  # Set false for the GPS-denied event and run SITL with EKF in non-GPS mode.
+  wait_for_gps: true
+  gps_fix_timeout_seconds: 90
+  mode_timeout_seconds: 10
+  arm_timeout_seconds: 20
+  takeoff_alt_m: 5.0
+  takeoff_timeout_seconds: 30
+  max_speed_mps: 1.0             # throttle 1.0 -> 1.0 m/s body forward velocity
+  max_yaw_rate_rps: 0.5          # steering 1.0 -> 0.5 rad/s yaw rate
+  alt_hold_gain: 0.5
+  max_climb_mps: 0.5
+  # false: brake dominance hovers in place, never flies backward.
+  allow_reverse: false
+  max_steps: 10000
+  # Start "none" to prove arm/takeoff/hover/forward, then switch to "gz" and set
+  # video_topic to the real Gazebo camera topic you validated earlier.
+  video_source: none             # none | gz | udp | device
+  video_topic: "/camera"
+  image_width: 640
+  image_height: 480
