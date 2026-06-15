@@ -79,8 +79,12 @@ class _FakeMav:
         if type == "HEARTBEAT":
             return self._hb()
         if type == "VFR_HUD":
-            return SimpleNamespace(alt=5.0, groundspeed=0.0,
+            return SimpleNamespace(alt=80.0, groundspeed=0.0,
                                    get_type=lambda: "VFR_HUD")
+        if type == "LOCAL_POSITION_NED":
+            # -z = 5.0 m above the takeoff point (relative, what hold uses).
+            return SimpleNamespace(z=-5.0, vx=0.0, vy=0.0,
+                                   get_type=lambda: "LOCAL_POSITION_NED")
         if type == "GPS_RAW_INT":
             return SimpleNamespace(fix_type=3, get_type=lambda: "GPS_RAW_INT")
         if type == "EKF_STATUS_REPORT":

@@ -255,9 +255,14 @@ class MavlinkCopterAdapter:
         )
         deadline = time.time() + self.takeoff_timeout
         while time.time() < deadline:
-            msg = self.mav.recv_match(type="VFR_HUD", blocking=True, timeout=1.0)
-            if msg is not None and float(msg.alt) >= 0.95 * self.takeoff_alt:
-                print(f"[copter] reached {float(msg.alt):.1f} m")
+            # Relative altitude (height above the takeoff point), NOT MSL. NED z
+            # is measured from the EKF origin set at arming, so -z is height AGL
+            # and is valid GPS or GPS-denied.
+            msg = self.mav.recv_match(
+                type="LOCAL_POSITION_NED", blocking=True, timeout=1.0
+            )
+            if msg is not None and float(-msg.z) >= 0.95 * self.takeoff_alt:
+                print(f"[copter] reached {float(-msg.z):.1f} m")
                 return True
         self._fail("takeoff_not_confirmed",
                    f"did not reach {self.takeoff_alt} m within {self.takeoff_timeout}s.")
@@ -305,7 +310,9 @@ class MavlinkCopterAdapter:
             with self._telemetry_lock:
                 if mtype == "VFR_HUD":
                     self._telemetry["speed"] = float(msg.groundspeed)
-                    self._telemetry["alt"] = float(msg.alt)
+                    # Do NOT read VFR_HUD.alt: it is MSL. Altitude comes from
+                    # LOCAL_POSITION_NED (-z), height above the takeoff point,
+                    # which is what altitude hold needs.
                 elif mtype == "LOCAL_POSITION_NED":
                     self._telemetry["alt"] = float(-msg.z)  # NED: up = -z
                     self._telemetry["vx"] = float(msg.vx)
