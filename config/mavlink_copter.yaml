@@ -33,7 +33,7 @@ perception:
     # green circle. On the real Gazebo camera, default conservative so stray
     # color does not fire a false cue; uncertain scenes fall through to the VLM.
     # RECALIBRATE against the real renderer once you have live frames from the real camera.
-    min_blob_fraction: 0.03
+    min_blob_fraction: 0.6
     obstacle_brightness: 45.0
     color_to_cue:
       red: stop
@@ -82,7 +82,7 @@ logging:
   save_frames: true
 
 mavlink:
-  connection: "mcast:"            # matches sim_vehicle --mcast
+  connection: "mcast:" # matches sim_vehicle --mcast
   heartbeat_timeout_seconds: 15
   # true flies against the GPS-enabled voice-driven-uxs stack today.
   # Set false for the GPS-denied event and run SITL with EKF in non-GPS mode.
@@ -92,8 +92,8 @@ mavlink:
   arm_timeout_seconds: 20
   takeoff_alt_m: 5.0
   takeoff_timeout_seconds: 30
-  max_speed_mps: 1.0             # throttle 1.0 -> 1.0 m/s body forward velocity
-  max_yaw_rate_rps: 0.5          # steering 1.0 -> 0.5 rad/s yaw rate
+  max_speed_mps: 1.0 # throttle 1.0 -> 1.0 m/s body forward velocity
+  max_yaw_rate_rps: 0.5 # steering 1.0 -> 0.5 rad/s yaw rate
   alt_hold_gain: 0.5
   max_climb_mps: 0.5
   # false: brake dominance hovers in place, never flies backward.
@@ -101,7 +101,9 @@ mavlink:
   max_steps: 10000
   # Start "none" to prove arm/takeoff/hover/forward, then switch to "gz" and set
   # video_topic to the real Gazebo camera topic you validated earlier.
-  video_source: none             # none | gz | udp | device
-  video_topic: "/camera"
+  #video_source: none             # none | gz | udp | device
+  #video_topic: "/camera"
+  video_source: shm
+  video_path: /dev/shm/gz_frame.npy
   image_width: 640
   image_height: 480

@@ -81,6 +81,7 @@ class MavlinkCopterAdapter:
         self.video_source = str(c.get("video_source", "none")).lower()
         self.video_url = str(c.get("video_url", ""))
         self.video_device = int(c.get("video_device", 0))
+        self.video_path = str(c.get("video_path", "/dev/shm/gz_frame.npy"))
         self.image_width = int(c.get("image_width", 640))
         self.image_height = int(c.get("image_height", 480))
 
@@ -271,6 +272,9 @@ class MavlinkCopterAdapter:
     def _open_video(self) -> None:
         if self.video_source == "none":
             return
+        if self.video_source == "shm":
+            # Frames arrive via the out-of-process gz bridge writing video_path.
+            return
         if self.video_source == "gz":
             try:
                 from adapters.gz_video_source import GzVideoSource
@@ -358,6 +362,13 @@ class MavlinkCopterAdapter:
     # ---- runtime contract -------------------------------------------------
 
     def get_frame(self) -> np.ndarray:
+        if self.video_source == "shm":
+            try:
+                frame = np.load(self.video_path)
+                return normalize_frame(frame=frame, width=self.image_width,
+                                       height=self.image_height)
+            except Exception:
+                return blank_frame(width=self.image_width, height=self.image_height)
         if self._gz_source is not None:
             frame = self._gz_source.latest()
             if frame is not None:
