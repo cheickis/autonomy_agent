@@ -1,0 +1,111 @@
+# config/mavlink_rover_gazebo.yaml
+#
+# FULL-PIPELINE Gazebo run for the ArduPilot SITL rover:
+#   camera -> cv perception -> VLM -> arbitration -> MANUAL_CONTROL over MAVLink.
+# This is the rover analog of the proven copter Gazebo run. Only the `mavlink`
+# block is rover/transport specific; everything above it is the same
+# vehicle-agnostic brain.
+#
+# FRAME PATH (no gz bindings in the agent):
+#   tools/gz_frame_bridge.py (SYSTEM python3, owns the gz bindings) subscribes
+#   the rover camera topic and writes BGR frames to /dev/shm/gz_frame.npy. This
+#   config reads them via video_source: shm, so the agent stays in the uv venv.
+#
+# BRING-UP (five terminals):
+#   1. ArduPilot SITL, Rover frame, bridged to the Gazebo rover model
+#   2. Gazebo running the rover world (the model MUST carry a camera sensor)
+#   3. PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python /usr/bin/python3 \
+#        -m tools.gz_frame_bridge <ROVER_CAMERA_TOPIC> /dev/shm/gz_frame.npy
+#   4. vLLM serving Qwen2.5-VL-3B on :8001
+#        (run `uv run python -c "import requests"` first; the health check needs it)
+#   5. uv run python main.py --adapter mavlink --steps 200 \
+#        --config config/mavlink_rover_gazebo.yaml
+#
+# Find <ROVER_CAMERA_TOPIC> once the world is up:  gz topic -l | grep image
+# If that returns nothing, the rover model has NO camera and the full pipeline
+# cannot run until a camera sensor is added to the rover SDF.
+
+agent:
+  name: autonomy_agent_mavlink_rover_gazebo
+  loop_hz: 10
+
+perception:
+  backend: cv
+  min_confidence: 0.60
+  cue_to_state:
+    stop: stop
+    obstacle: avoid_obstacle
+    left: turn_left
+    right: turn_right
+    go: drive_forward
+  cv:
+    obstacle_distance_m: 5.0
+    # Mirrors the copter WAREHOUSE tuning (raised so warehouse color does not
+    # false-fire). Recalibrate against the rover's actual camera view once you
+    # see live frames in the dashboard.
+    min_blob_fraction: 0.6
+    obstacle_brightness: 45.0
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1
+  api_key: token-abc123
+  min_confidence: 0.70
+  semantic_cues:
+    - unknown
+    - sign
+    - puzzle
+  request_timeout_seconds: 20
+  max_output_tokens: 200
+  mock_semantic_demo: false
+
+arbitration:
+  min_reasoning_confidence: 0.65
+  # Tuned to MEASURED vLLM latency (~1.1-1.4s). At 10Hz an answer lands ~12-14
+  # ticks old, so 36 gives comfortable headroom without letting a result steer
+  # the vehicle indefinitely.
+  max_reasoning_age_steps: 36
+  reasoning_pending_state: safe_slow
+
+# Vehicle-agnostic normalized commands. For the rover, throttle maps to
+# MANUAL_CONTROL z (-1000..1000), steering to y, brake -> stop.
+controller:
+  drive_forward: { throttle: 0.45, steering: 0.0, brake: 0.0 }
+  safe_slow: { throttle: 0.10, steering: 0.0, brake: 0.2 }
+  turn_left: { throttle: 0.25, steering: -0.55, brake: 0.0 }
+  turn_right: { throttle: 0.25, steering: 0.55, brake: 0.0 }
+  avoid_obstacle: { throttle: 0.0, steering: 0.55, brake: 0.35 }
+  stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  emergency_stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  unknown: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+mavlink:
+  # Use the SAME connection string that worked for your 1.64 m/s rover run.
+  # sim_vehicle.py supports "mcast:"; a raw SITL often uses udp:127.0.0.1:14550.
+  connection: "mcast:"
+  heartbeat_timeout_seconds: 15.0
+  gps_fix_timeout_seconds: 60.0
+  wait_for_gps: true
+  mode_on_start: "MANUAL" # Rover MANUAL: MANUAL_CONTROL drives throttle/steering
+  arm_on_start: true # SIM ONLY: the agent's throttle must move the vehicle
+  arm_timeout_seconds: 20.0
+  mode_timeout_seconds: 10.0
+  allow_reverse: false # brake dominance clamps to STOP, never reverse
+  max_steps: 10000 # bound a demo run with --steps on the CLI instead
+  video_source: shm
+  shm_path: "/dev/shm/gz_frame.npy"
+  image_width: 640
+  image_height: 480

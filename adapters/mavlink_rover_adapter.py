@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Any
@@ -39,10 +40,18 @@ class MavlinkRoverAdapter:
     vehicle that silently ignored its commands.
 
     Frame source is configurable because camera transport varies:
+        video_source: "shm"     -> read BGR .npy written by
+                                   tools/gz_frame_bridge.py. The bridge owns the
+                                   gz bindings under system python; this agent
+                                   stays in the uv venv. PROVEN copter path.
+        video_source: "gz"      -> in-process gz-transport. Needs the gz bindings
+                                   visible to THIS process, which the uv venv
+                                   does NOT have. Use "shm" instead under uv.
         video_source: "udp"     -> GStreamer/UDP H.264 (cv2.VideoCapture)
         video_source: "device"  -> local camera index
         video_source: "none"    -> blank frames (control-only bring-up)
-    Note: the Calgary stack has NO camera at all; use "none" against it.
+    Note: the Calgary stack has NO camera at all; use "none" against it. For
+    Gazebo with a camera, prefer "shm" so the agent needs no gz bindings.
 
     Runtime contract:
         get_frame / get_telemetry / send_command / get_mission_status / close
@@ -72,6 +81,7 @@ class MavlinkRoverAdapter:
         self.video_source = str(c.get("video_source", "none")).lower()
         self.video_url = str(c.get("video_url", ""))
         self.video_device = int(c.get("video_device", 0))
+        self.shm_path = str(c.get("shm_path", "/dev/shm/gz_frame.npy"))
         self.image_width = int(c.get("image_width", 640))
         self.image_height = int(c.get("image_height", 480))
 
@@ -229,6 +239,21 @@ class MavlinkRoverAdapter:
         if self.video_source == "none":
             return
 
+        if self.video_source == "shm":
+            # PROVEN copter path: tools/gz_frame_bridge.py (system python3,
+            # which owns the gz bindings) subscribes the camera topic and writes
+            # each BGR frame atomically to a .npy in /dev/shm. This agent (uv
+            # venv, NO gz bindings) just reads that file each tick. Decouples
+            # gz-transport/protobuf entirely from the agent environment.
+            self._shm_path = self.shm_path
+            if not os.path.exists(self._shm_path):
+                print(
+                    f"[mavlink] shm frame file not present yet: "
+                    f"{self._shm_path}. Start tools.gz_frame_bridge under "
+                    "system python3 against the rover camera topic."
+                )
+            return
+
         if self.video_source == "gz":
             # Pattern-B-with-camera: frames come over gz-transport, not
             # MAVLink. UNTESTED without a live Gazebo; validate first with
@@ -317,7 +342,40 @@ class MavlinkRoverAdapter:
 
     # ---- runtime contract ---------------------------------------------------
 
+    @staticmethod
+    def _read_shm_frame(path: str) -> "np.ndarray | None":
+        """Read the latest BGR frame written by tools/gz_frame_bridge.py.
+
+        The bridge writes atomically (mkstemp + os.replace), so a read sees a
+        complete file or nothing, never a partial one. Returns None if the file
+        is missing or malformed; the caller then yields a blank frame for that
+        tick. Pure helper, unit-tested directly without a live connection.
+        """
+        try:
+            frame = np.load(path)
+        except (FileNotFoundError, ValueError, OSError, EOFError):
+            return None
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+            return None
+        if frame.shape[2] != 3:
+            return None
+        if frame.dtype != np.uint8:
+            frame = np.clip(frame, 0, 255).astype(np.uint8)
+        return frame
+
     def get_frame(self) -> np.ndarray:
+        if getattr(self, "_shm_path", None) is not None:
+            frame = self._read_shm_frame(self._shm_path)
+            if frame is not None:
+                return normalize_frame(
+                    frame=frame,
+                    width=self.image_width,
+                    height=self.image_height,
+                )
+            return blank_frame(
+                width=self.image_width, height=self.image_height
+            )
+
         if getattr(self, "_gz_source", None) is not None:
             frame = self._gz_source.latest()
             if frame is not None:
