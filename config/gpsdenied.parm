@@ -1,0 +1,51 @@
+# config/gpsdenied.parm
+#
+# ArduPilot Rover parameters for the GPS-DENIED / jammed demo, loaded into SITL
+# with --add-param-file. Pairs with config/mavlink_rover_gpsdenied.yaml (which
+# sets wait_for_gps:false + require_ekf_ready:true on the agent side). Together:
+# the agent stops waiting on a fix and instead verifies a healthy attitude
+# solution, and these params make ArduPilot actually run without GPS and arm.
+#
+# THE STORY THIS TELLS: the GPS receiver is present but jammed (SIM_GPS_DISABLE),
+# and our estimator is configured to not depend on it (EK3 sources off GPS). The
+# autonomy never navigates from GPS regardless; this just lets the sim arm in
+# the denied condition so we can demo it.
+#
+# LAUNCH (wipe params and load this file every time):
+#   sim_vehicle.py -v Rover -f rover --model JSON -w \
+#     --add-param-file=config/gpsdenied.parm --console --map
+# Or in launch_sitl.sh, pass: -w --add-param-file=config/gpsdenied.parm
+# The -w wipe matters: upstream moved per-frame defaults into the binary keyed
+# by --model, so without a fresh load FRAME_CLASS can sit at 0 and the rover
+# never initialises. This file sets FRAME_CLASS explicitly to be safe.
+
+# --- vehicle frame (explicit so --model JSON cannot leave it at 0) ----------
+FRAME_CLASS      1      # 1 = Rover
+
+# --- estimator: EKF3, sources OFF GPS ---------------------------------------
+AHRS_EKF_TYPE    3      # use EKF3
+EK3_ENABLE       1
+EK3_SRC1_POSXY   0      # no GPS horizontal position
+EK3_SRC1_VELXY   0      # no GPS horizontal velocity
+EK3_SRC1_POSZ    1      # baro for height
+EK3_SRC1_VELZ    0
+EK3_SRC1_YAW     1      # compass for yaw
+# With no horizontal aiding the EKF runs in constant-position mode. Attitude
+# stays healthy (IMU + compass), which is the readiness bar the agent checks
+# and all a MANUAL-mode, vision-reactive rover needs to drive.
+
+# --- simulate the jam --------------------------------------------------------
+SIM_GPS_DISABLE  1      # receiver present, signal denied.
+                        # On newer ArduPilot builds use: SIM_GPS1_ENABLE 0
+# Alternative if you want GPS entirely absent instead of jammed: GPS_TYPE 0
+
+# --- arming -----------------------------------------------------------------
+# SIM ONLY. With GPS denied, the GPS prearm check will block arming, so we
+# relax prearm for the sim demo. Do NOT ship this on real hardware; there you
+# would drop only the GPS bit from ARMING_CHECK and keep INS/compass/battery/RC.
+ARMING_CHECK     0
+
+# --- MANUAL-mode safety (mirror of the agent's intent) ----------------------
+# The agent commands MANUAL_CONTROL y/z; keep the rover in a mode that consumes
+# them. mode_on_start in the YAML sets MANUAL at runtime; this is just a default.
+INITIAL_MODE     0      # 0 = MANUAL

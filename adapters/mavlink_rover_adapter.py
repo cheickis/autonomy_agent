@@ -31,7 +31,10 @@ class MavlinkRoverAdapter:
     BRING-UP (mirrors the organizers' own demo scripts):
         1. connect + heartbeat
         2. request data streams
-        3. wait for GPS 3D fix (arming needs a position estimate)
+        3. confirm a position/estimator precondition for arming:
+             - GPS present: wait for a 3D fix (wait_for_gps)
+             - GPS denied:  wait for EKF (non-GPS) readiness instead of
+                            skipping the check (require_ekf_ready)
         4. set mode via mode_mapping() and CONFIRM from heartbeat
         5. arm and CONFIRM armed bit, with named failure reasons
 
@@ -68,6 +71,25 @@ class MavlinkRoverAdapter:
         self.heartbeat_timeout = float(c.get("heartbeat_timeout_seconds", 15.0))
         self.gps_fix_timeout = float(c.get("gps_fix_timeout_seconds", 60.0))
         self.wait_for_gps = bool(c.get("wait_for_gps", True))
+        # GPS-denied bring-up. This is OPT-IN (default False) so existing
+        # configs that set wait_for_gps false (e.g. control-only bring-up)
+        # behave exactly as before: skip the gate and proceed. The jammed
+        # profile turns it ON (config/mavlink_rover_gpsdenied.yaml). When on,
+        # we do NOT skip verification; we confirm the estimator is healthy
+        # without GPS by watching EKF_STATUS_REPORT instead of a 3D fix. Arming
+        # itself still depends on the vehicle's ARMING_CHECK / EKF source
+        # params, which the organizers' --add-param-file must relax.
+        self.require_ekf_ready = bool(c.get("require_ekf_ready", False))
+        self.ekf_ready_timeout = float(c.get("ekf_ready_timeout_seconds", 30.0))
+        # Readiness is graded for MANUAL-mode, vision-reactive driving: the
+        # genuine precondition is a healthy, initialised attitude solution.
+        # A horizontal velocity/position estimate is NOT needed to drive via
+        # direct throttle/steering, and a GPS-denied rover with no other aiding
+        # runs the EKF in constant-position mode where those flags may never
+        # set. So velocity and position are opt-in (default False); turn them on
+        # only for modes that actually navigate.
+        self.ekf_require_velocity = bool(c.get("ekf_require_velocity", False))
+        self.ekf_require_position = bool(c.get("ekf_require_position", False))
         self.arm_on_start = bool(c.get("arm_on_start", False))
         self.arm_timeout = float(c.get("arm_timeout_seconds", 20.0))
         self.mode_on_start = c.get("mode_on_start")  # e.g. "MANUAL"
@@ -134,8 +156,16 @@ class MavlinkRoverAdapter:
             1,
         )
 
-        if self.wait_for_gps and not self._wait_gps_fix():
-            return
+        # Arming needs a position/estimator precondition. With GPS we wait for
+        # a 3D fix; with GPS denied we still verify the estimator is healthy,
+        # just via EKF_STATUS_REPORT rather than a fix, so bring-up never
+        # silently skips its own check.
+        if self.wait_for_gps:
+            if not self._wait_gps_fix():
+                return
+        elif self.require_ekf_ready:
+            if not self._wait_ekf_ready():
+                return
 
         if self.mode_on_start and not self._set_mode_confirmed(
             str(self.mode_on_start)
@@ -163,6 +193,80 @@ class MavlinkRoverAdapter:
             "no_gps_fix",
             f"no 3D fix within {self.gps_fix_timeout}s. "
             "SITL may still be booting; check its console.",
+        )
+        return False
+
+    # MAVLink EKF_STATUS_FLAGS bits (fixed enum values, safe to inline).
+    _EKF_ATTITUDE = 1
+    _EKF_VELOCITY_HORIZ = 2
+    _EKF_POS_HORIZ_REL = 8
+    _EKF_POS_HORIZ_ABS = 16
+    _EKF_UNINITIALIZED = 1024
+
+    @staticmethod
+    def _ekf_flags_ready(
+        flags: int,
+        require_velocity: bool = False,
+        require_position: bool = False,
+    ) -> bool:
+        """Is the estimator healthy enough to arm WITHOUT GPS?
+
+        Pure function so it is testable with no MAVLink connection. The baseline
+        bar is a usable attitude solution with the filter past initialisation.
+        That is the genuine precondition for MANUAL-mode, vision-reactive
+        driving: you steer on pixels with direct throttle/steering, you do not
+        navigate, so you do not need a horizontal velocity or position estimate.
+
+        We deliberately do NOT require POS_HORIZ_ABS at any setting: absolute
+        position needs GPS, which is exactly what is denied. In GPS-denied
+        flight ArduPilot runs the EKF in constant-position mode and may not
+        raise the velocity or relative-position flags at all, so requiring them
+        by default would hang the arm. Turn require_velocity / require_position
+        on only for modes that actually navigate.
+        """
+        cls = MavlinkRoverAdapter
+        if flags & cls._EKF_UNINITIALIZED:
+            return False
+        ok = bool(flags & cls._EKF_ATTITUDE)
+        if require_velocity:
+            ok = ok and bool(flags & cls._EKF_VELOCITY_HORIZ)
+        if require_position:
+            ok = ok and bool(flags & cls._EKF_POS_HORIZ_REL)
+        return ok
+
+    def _wait_ekf_ready(self) -> bool:
+        """GPS-denied readiness: confirm the EKF is healthy without a fix.
+
+        Mirrors _wait_gps_fix but keys off EKF_STATUS_REPORT instead of
+        GPS_RAW_INT, so the bring-up still verifies its own precondition when
+        GPS is jammed rather than silently skipping the check.
+        """
+        print("[mavlink] GPS denied: waiting for EKF (non-GPS) readiness...")
+        deadline = time.time() + self.ekf_ready_timeout
+        last_flags = 0
+        while time.time() < deadline:
+            msg = self.mav.recv_match(
+                type="EKF_STATUS_REPORT", blocking=True, timeout=2.0
+            )
+            if msg is None:
+                continue
+            last_flags = int(msg.flags)
+            if self._ekf_flags_ready(
+                last_flags,
+                self.ekf_require_velocity,
+                self.ekf_require_position,
+            ):
+                print(
+                    f"[mavlink] EKF ready without GPS (flags={last_flags}, "
+                    "attitude solution healthy)"
+                )
+                return True
+        self._fail(
+            "ekf_not_ready",
+            f"EKF not healthy within {self.ekf_ready_timeout}s "
+            f"(last flags={last_flags}). The estimator never reported a healthy "
+            "attitude solution. Check that the GPS-denied param file relaxed "
+            "the GPS arming checks and EKF source set.",
         )
         return False
 

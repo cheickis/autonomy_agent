@@ -1,0 +1,113 @@
+# config/mavlink_rover_gpsdenied.yaml
+#
+# GPS-DENIED / JAMMED profile for the ArduPilot SITL rover. Identical brain to
+# mavlink_rover_gazebo.yaml; the ONLY differences are in the `mavlink` block:
+# we stop waiting on a GPS 3D fix and instead verify the EKF is healthy without
+# GPS before arming. This backs the demo answer "show it running jammed."
+#
+# IMPORTANT, READ BEFORE THE EVENT:
+# Turning wait_for_gps off only stops the AGENT from blocking on a fix. It does
+# NOT by itself let ArduPilot arm. ArduRover's prearm checks will still refuse
+# to arm with GPS in the loop. You must launch SITL with a param file (the
+# organizers' launch_sitl.sh --add-param-file, or your own) that:
+#   - removes the GPS bit from ARMING_CHECK (do NOT set ARMING_CHECK=0 on real
+#     hardware; for the sim demo, dropping just the GPS check is enough)
+#   - points the EKF source set away from GPS, e.g. EK3_SRC1_POSXY=0,
+#     EK3_SRC1_VELXY=0 (attitude still comes from IMU+compass)
+#   - simulates the jam itself: in SITL set SIM_GPS_DISABLE=1 (older builds) or
+#     SIM_GPS1_ENABLE=0 (newer), so the EKF really runs in constant-position
+#     mode and you are demoing the denied case, not a quietly-present fix.
+# Validate the whole chain in the June 19 dress rehearsal, not on event morning.
+
+agent:
+  name: autonomy_agent_mavlink_rover_gpsdenied
+  loop_hz: 10
+
+perception:
+  backend: cv
+  min_confidence: 0.60
+  cue_to_state:
+    stop: stop
+    obstacle: avoid_obstacle
+    left: turn_left
+    right: turn_right
+    go: drive_forward
+  cv:
+    obstacle_distance_m: 5.0
+    min_blob_fraction: 0.6
+    obstacle_brightness: 45.0
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1
+  api_key: token-abc123
+  min_confidence: 0.70
+  semantic_cues:
+    - unknown
+    - sign
+    - puzzle
+  request_timeout_seconds: 20
+  max_output_tokens: 200
+  mock_semantic_demo: false
+
+arbitration:
+  min_reasoning_confidence: 0.65
+  max_reasoning_age_steps: 36
+  reasoning_pending_state: safe_slow
+
+controller:
+  drive_forward: { throttle: 0.45, steering: 0.0, brake: 0.0 }
+  safe_slow: { throttle: 0.10, steering: 0.0, brake: 0.2 }
+  turn_left: { throttle: 0.25, steering: -0.55, brake: 0.0 }
+  turn_right: { throttle: 0.25, steering: 0.55, brake: 0.0 }
+  avoid_obstacle: { throttle: 0.0, steering: 0.55, brake: 0.35 }
+  stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  emergency_stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  unknown: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+mavlink:
+  connection: "mcast:"
+  heartbeat_timeout_seconds: 15.0
+
+  # --- GPS-denied bring-up ------------------------------------------------
+  # Do not block on a 3D fix; there is no usable GPS in the jammed scenario.
+  wait_for_gps: false
+  # Instead of skipping verification, confirm the estimator is healthy without
+  # GPS: we wait for EKF_STATUS_REPORT to show attitude + horizontal velocity.
+  require_ekf_ready: true
+  ekf_ready_timeout_seconds: 30.0
+  # A MANUAL-mode, vision-reactive rover does not need a velocity or position
+  # estimate to drive, so neither is required by default. The estimator runs in
+  # constant-position mode without GPS and may never raise these flags, so
+  # demanding them would hang the arm. Flip either to true only for modes that
+  # actually navigate (guided/auto).
+  ekf_require_velocity: false
+  ekf_require_position: false
+  # gps_fix_timeout_seconds is unused while wait_for_gps is false; left for
+  # easy switch-back to the GPS profile.
+  gps_fix_timeout_seconds: 60.0
+  # -----------------------------------------------------------------------
+
+  mode_on_start: "MANUAL"
+  arm_on_start: true        # SIM ONLY
+  arm_timeout_seconds: 20.0
+  mode_timeout_seconds: 10.0
+  allow_reverse: false
+  max_steps: 10000
+  video_source: shm
+  shm_path: "/dev/shm/gz_frame.npy"
+  image_width: 640
+  image_height: 480
