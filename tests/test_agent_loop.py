@@ -1,4 +1,6 @@
 import pytest
+from pathlib import Path
+REPO_ROOT = Path(__file__).resolve().parents[1]   # tests/ -> repo root
 
 from adapters.mock_adapter import MockAdapter
 from agent.config import load_config
@@ -8,7 +10,7 @@ from agent.reasoning_gate import should_call_reasoner
 
 @pytest.fixture
 def config():
-    return load_config("config/settings.yaml")
+    return load_config(REPO_ROOT / "config" / "settings.yaml")
 
 
 def test_go_command(config):
