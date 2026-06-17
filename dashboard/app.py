@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,25 @@ import streamlit as st
 
 LOG_DIR = Path("logs")
 FRAME_DIR = Path("logs/frames")
+
+
+# ---- Mission Control: launch an agent run from the dashboard -------------
+# The dashboard can launch the AGENT process only. The full sim path (SITL,
+# Gazebo, frame bridge, vLLM) is brought up separately; this is honest about
+# that for any adapter not in SELF_CONTAINED_ADAPTERS.
+RUN_BASE = ["uv", "run", "python", "main.py"]
+CONFIG_DIR = Path("config")
+MC_OUT_PATH = Path("logs/_mission_control.out")
+SELF_CONTAINED_ADAPTERS = {"mock", "http"}
+# Edit this list to match the adapter names main.py accepts in your tree.
+KNOWN_ADAPTERS = [
+    "mock",
+    "http",
+    "training_sim",
+    "mavlink_rover",
+    "mavlink_copter",
+    "ros_rover",
+]
 
 
 # ---- brand palette (mission-control / sensor HUD) -----------------------
@@ -47,6 +68,162 @@ def find_latest_log_file(log_dir: Path = LOG_DIR) -> Path | None:
         return None
 
     return log_files[0]
+
+
+def discover_configs(config_dir: Path = CONFIG_DIR) -> list[Path]:
+    """Sorted config/*.yaml paths, or empty if the dir is absent."""
+    if not config_dir.exists():
+        return []
+    return sorted(config_dir.glob("*.yaml"), key=lambda p: p.name)
+
+
+def build_run_command(
+    adapter: str,
+    config: Any,
+    steps: Any,
+    base: list[str] | None = None,
+) -> list[str]:
+    """Build the agent launch command. Raises ValueError on bad input so a
+    misconfigured form never launches a broken process."""
+    cmd = list(RUN_BASE if base is None else base)
+    if not adapter:
+        raise ValueError("adapter is required")
+    try:
+        steps_int = int(steps)
+    except (TypeError, ValueError):
+        raise ValueError("steps must be an integer")
+    if steps_int <= 0:
+        raise ValueError("steps must be positive")
+    cmd += ["--adapter", str(adapter), "--steps", str(steps_int)]
+    if config:
+        cmd += ["--config", str(config)]
+    return cmd
+
+
+def process_status(proc: Any) -> tuple[str, int | None]:
+    """Map a Popen-like object to (state, exit_code).
+
+    states: idle (no process), running, finished (exit 0), failed (nonzero).
+    """
+    if proc is None:
+        return ("idle", None)
+    code = proc.poll()
+    if code is None:
+        return ("running", None)
+    if code == 0:
+        return ("finished", 0)
+    return ("failed", int(code))
+
+
+def tail_text(path: Path, max_lines: int = 20) -> str:
+    """Last max_lines of a text file, or empty string if unreadable."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except (FileNotFoundError, OSError):
+        return ""
+    return "".join(lines[-max_lines:])
+
+
+def _rerun() -> None:
+    fn = getattr(st, "rerun", None) or getattr(st, "experimental_rerun", None)
+    if fn is not None:
+        fn()
+
+
+def show_mission_control() -> None:
+    """Sidebar panel to launch and watch an agent run without leaving the app.
+
+    Launches the agent process only; for stack-dependent adapters it says so.
+    Keeps the terminal as the reliable path, this is the convenience layer.
+    """
+    st.header("Mission Control")
+
+    adapter = st.selectbox("Adapter", KNOWN_ADAPTERS, index=0, key="mc_adapter")
+
+    configs = discover_configs()
+    if configs:
+        config = st.selectbox(
+            "Config",
+            configs,
+            format_func=lambda p: p.name,
+            key="mc_config",
+        )
+    else:
+        config = None
+        st.caption("No config/*.yaml found; the adapter default will be used.")
+
+    steps = st.number_input(
+        "Steps", min_value=1, max_value=100000, value=120, step=10, key="mc_steps"
+    )
+
+    if adapter not in SELF_CONTAINED_ADAPTERS:
+        st.info(
+            "This adapter needs the sim stack. Bring up SITL, Gazebo, the frame "
+            "bridge, and vLLM first; this launches the agent only."
+        )
+
+    proc = st.session_state.get("mc_proc")
+    state, code = process_status(proc)
+
+    run_col, stop_col = st.columns(2)
+    run_clicked = run_col.button(
+        "Run", disabled=(state == "running"), use_container_width=True
+    )
+    stop_clicked = stop_col.button(
+        "Stop", disabled=(state != "running"), use_container_width=True
+    )
+
+    if run_clicked and state != "running":
+        try:
+            cmd = build_run_command(adapter, config, steps)
+        except ValueError as exc:
+            st.error(f"Cannot start: {exc}")
+        else:
+            MC_OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            out = open(MC_OUT_PATH, "w", encoding="utf-8")
+            try:
+                new_proc = subprocess.Popen(
+                    cmd, stdout=out, stderr=subprocess.STDOUT
+                )
+            except FileNotFoundError:
+                out.close()
+                st.error(
+                    "Could not launch: 'uv' not found on PATH. Start the run "
+                    "from a terminal instead."
+                )
+            else:
+                out.close()  # the child holds its own fd; the parent's is done
+                st.session_state["mc_proc"] = new_proc
+                st.session_state["mc_cmd"] = cmd
+                st.session_state["mc_out_path"] = str(MC_OUT_PATH)
+                st.session_state["mc_started"] = time.time()
+                _rerun()
+
+    if stop_clicked and proc is not None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        st.session_state["mc_proc"] = None
+        _rerun()
+
+    if state == "running":
+        st.success("Running: " + " ".join(st.session_state.get("mc_cmd", [])))
+    elif state == "finished":
+        st.success("Last run finished (exit 0).")
+    elif state == "failed":
+        st.error(f"Last run failed (exit {code}). See output below.")
+
+    out_path = st.session_state.get("mc_out_path")
+    if out_path:
+        if st.button("Refresh", key="mc_refresh", use_container_width=True):
+            _rerun()
+        tail = tail_text(Path(out_path))
+        if tail:
+            st.caption("Run output (tail)")
+            st.code(tail)
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -548,6 +725,34 @@ def command_chart(df: pd.DataFrame, selected_step: Any = None) -> alt.LayerChart
 
 # ---- tabs ---------------------------------------------------------------
 
+def override_source_counts(df: pd.DataFrame) -> list[tuple[str, int]]:
+    """Count the accepted overrides by their logged provenance source.
+
+    Only decisions where reasoning was actually used are counted, grouped by
+    reasoning_source. The source is recorded per row and never inferred, so this
+    is the honest split of how much of a run was real model work versus mock
+    versus oracle. Returns (source, count) pairs, most common first; an empty
+    list means there were no overrides in this run.
+    """
+    if "reasoning_used" not in df.columns or "reasoning_source" not in df.columns:
+        return []
+
+    used_mask = df["reasoning_used"].fillna(False).astype(bool)
+    if not used_mask.any():
+        return []
+
+    sources = (
+        df.loc[used_mask, "reasoning_source"]
+        .fillna("unknown")
+        .astype(str)
+        .str.strip()
+        .str.lower()
+        .replace("", "unknown")
+    )
+    counts = sources.value_counts()
+    return [(str(src), int(n)) for src, n in counts.items()]
+
+
 def show_scorecard(df: pd.DataFrame) -> None:
     total = len(df)
 
@@ -586,6 +791,24 @@ def show_scorecard(df: pd.DataFrame) -> None:
         f"   ·   safety priority: {safety}"
         f"   ·   fast state: {fast}"
     )
+
+    # Provenance of the accepted overrides: real model vs mock vs oracle. Source
+    # is logged per row and never inferred, so this is the honest "how much of
+    # this run was real VLM work" at a glance, not buried in the row detail.
+    source_labels = {
+        "vllm_vlm": "real VLM",
+        "mock_vlm": "mock",
+        "oracle": "oracle",
+    }
+    source_pairs = override_source_counts(df)
+    if source_pairs:
+        parts = [
+            f"{source_labels.get(src, src)} ({src}): {count}"
+            for src, count in source_pairs
+        ]
+        st.caption("Override provenance   ·   " + "   ·   ".join(parts))
+    else:
+        st.caption("Override provenance   ·   no reasoning overrides in this run")
 
 
 def show_latest_metrics(df: pd.DataFrame) -> None:
@@ -920,10 +1143,12 @@ def main() -> None:
     latest_log = find_latest_log_file()
 
     with st.sidebar:
+        show_mission_control()
+        st.divider()
         st.header("Log Selection")
 
         if latest_log is None:
-            st.warning("No log files found.")
+            st.warning("No log files found yet. Start a run above.")
             st.stop()
 
         log_files = sorted(
