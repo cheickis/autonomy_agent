@@ -12,6 +12,7 @@ from agent.logger import AgentLogger
 from agent.mission_memory import MissionMemory
 from agent.mission_planner import build_mission_context, explain_decision
 from agent.perception import Perception
+from agent.provenance import file_sha256, frame_sha256 as compute_frame_sha256
 from agent.reasoner import VLMReasoner
 from agent.reasoning_gate import should_call_reasoner
 from agent.reasoning_state import ReasoningState
@@ -116,6 +117,12 @@ def run_agent(
             frame = adapter.get_frame()
             telemetry = adapter.get_telemetry()
 
+            # Bind this decision to the exact pixels behind it. The digest is
+            # logged in the row, so the hash chain commits to the frame too: the
+            # image that drove a decision cannot be swapped after the run
+            # without breaking the chain.
+            frame_sha256 = compute_frame_sha256(frame)
+
             # Depth is optional: only adapters that have a depth camera expose it.
             # It is fed to perception for the fast-loop obstacle/proximity check,
             # never logged raw (it is a large array) and never sent to the VLM.
@@ -216,6 +223,11 @@ def run_agent(
                 if frame_logger is not None
                 else None
             )
+            # Digest of the bytes actually written to disk. Unlike frame_sha256
+            # (the raw decision pixels, which a lossy JPG cannot reproduce), this
+            # one IS recomputable from the saved file, so the verifier can prove
+            # the image on disk behind a decision was never swapped.
+            frame_file_sha256 = file_sha256(frame_path) if frame_path else None
 
             reasoning_used = bool(arbitration.get("used_reasoning", False))
             arbitration_reason = arbitration.get("reason", "unknown")
@@ -251,6 +263,8 @@ def run_agent(
                         "path": str(frame_path) if frame_path else None,
                     },
                     "frame_path": str(frame_path) if frame_path else None,
+                    "frame_sha256": frame_sha256,
+                    "frame_file_sha256": frame_file_sha256,
                     "telemetry": telemetry,
                     "perception": perception,
                     "depth_min_m": depth_min,
