@@ -56,6 +56,9 @@ Thumbs.db
 .vscode/
 .idea/
 
+#claude 
+.claude/
+
 # Jupyter
 .ipynb_checkpoints/
 

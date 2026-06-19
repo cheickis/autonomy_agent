@@ -33,7 +33,7 @@ perception:
     # green circle. On the real Gazebo camera, default conservative so stray
     # color does not fire a false cue; uncertain scenes fall through to the VLM.
     # RECALIBRATE against the real renderer once you have live frames from the real camera.
-    min_blob_fraction: 0.6
+    min_blob_fraction: 0.005
     obstacle_brightness: 45.0
     color_to_cue:
       red: stop

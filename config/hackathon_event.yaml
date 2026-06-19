@@ -1,0 +1,121 @@
+# config/hackathon_event.yaml
+#
+# Event-day preset. Pairs with the SINGLE entry point adapters/event_adapter.py
+# (register it in main.py's build_adapter, or run the inner adapter directly).
+# Tuned for an UNFAMILIAR renderer: fast color cues are allowed to miss and fall
+# through to the VLM rather than fire wrong, and the latency budget is generous.
+#
+# On event day, edit ONLY this file once the 72-h spec lands (see
+# docs/INTEGRATION_RUNBOOK.md for the field-by-field mapping).
+
+agent:
+  name: autonomy_agent_event
+  loop_hz: 10
+
+# Which real transport to use. Flip this one key when you know the interface:
+#   http         -> HttpSimAdapter           (poll feed, base64 frames)
+#   http_stream  -> HttpSimStreamAdapter      (SSE feed and/or byte frames)
+#   mavlink_rover-> MavlinkRoverAdapter        (MANUAL_CONTROL joystick)
+#   mavlink_copter-> MavlinkCopterAdapter      (copter flown as a rover)
+event:
+  transport: http_stream
+
+perception:
+  # cv_robust = renderer-robust adaptive color (agent/perception_robust.py).
+  # Requires the one-line factory branch documented in that file; otherwise use
+  # backend: cv.
+  backend: cv_robust
+  min_confidence: 0.5
+  cv:
+    # Raise this so a half-matched blob falls through to the VLM instead of
+    # firing a wrong cue on an unknown renderer.
+    min_blob_fraction: 0.04
+    obstacle_brightness: 50.0
+    obstacle_distance_m: 8.0
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+  robust:
+    sat_floor: 60
+    sat_percentile: 85.0
+    value_min: 40
+    value_max: 250
+    min_colorful_fraction: 0.01
+    hue_tolerance: 18
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1     # sim takes 8000; vLLM on 8001
+  api_key: token-abc123
+  min_confidence: 0.7
+  semantic_cues: [puzzle, sign, unknown]
+  request_timeout_seconds: 8
+  max_output_tokens: 200
+
+arbitration:
+  min_reasoning_confidence: 0.75
+  # Generous freshness budget: on a fresh renderer most frames need the VLM, so
+  # do not reject its answers as stale. = measured VLM latency * loop_hz, +margin.
+  max_reasoning_age_steps: 50
+  reasoning_pending_state: safe_slow
+
+controller:
+  drive_forward: {throttle: 0.5, steering: 0.0, brake: 0.0}
+  safe_slow:     {throttle: 0.1, steering: 0.0, brake: 0.2}
+  turn_left:     {throttle: 0.3, steering: -0.6, brake: 0.0}
+  turn_right:    {throttle: 0.3, steering: 0.6, brake: 0.0}
+  avoid_obstacle: {throttle: 0.0, steering: 0.0, brake: 0.8}
+  stop:          {throttle: 0.0, steering: 0.0, brake: 1.0}
+  emergency_stop: {throttle: 0.0, steering: 0.0, brake: 1.0}
+  unknown:       {throttle: 0.0, steering: 0.0, brake: 1.0}
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+# ---- HTTP transport (http / http_stream) -------------------------------------
+# These endpoint paths and keys are GUESSES cloned from Haxerus/find-my-force.
+# Confirm every one against their CHALLENGE.md before the run.
+http_sim:
+  base_url: http://localhost:8000
+  api_key: PASTE_TEAM_KEY_HERE
+  timeout_seconds: 5
+  max_retries: 3
+  backoff_seconds: 0.5
+  image_width: 640
+  image_height: 480
+  feed_mode: stream            # poll | stream   (http_stream adapter only)
+  frame_mode: inline_base64    # inline_base64 | image_endpoint
+  endpoints:
+    health: /health
+    feed: /feed/observations
+    stream: /feed/stream
+    frame: /feed/frame
+    command: /submissions/command
+    status: /scores/me
+  keys:
+    observations_list: observations
+    cursor: observation_id
+    frame: frame
+    step: step
+    speed: speed
+    stream_data: data          # SSE envelope key; set "" if obs is sent raw
+
+# ---- MAVLink transport (mavlink_rover / mavlink_copter) ----------------------
+mavlink:
+  connection: "udpin:0.0.0.0:14550"   # or "mcast:" per voice-driven-uxs
+  heartbeat_timeout_seconds: 15
+  arm_on_start: false
+  mode_on_start: MANUAL
+  max_steps: 10000
+  video_source: none          # none | udp | device | shm
+  video_url: ""
+  video_device: 0
+  image_width: 640
+  image_height: 480

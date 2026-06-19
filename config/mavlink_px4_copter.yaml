@@ -1,0 +1,125 @@
+# config/mavlink_px4_copter.yaml
+#
+# QUADCOPTER over the hackathon stack: PX4 SITL (Unreal Engine 5) in OFFBOARD
+# mode, MAVLink over UDP. The brain (perception / reasoning / arbitration /
+# controller) is identical to the milestone config because it is vehicle-
+# agnostic; only the `mavlink` block is PX4-specific.
+#
+# This is NOT the ArduPilot copter config. PX4 has no GUIDED mode and a
+# different bring-up handshake (prime setpoints -> OFFBOARD -> arm -> climb).
+#
+# EASY MODE FIRST (this file): external_vision is false, so PX4 uses its own
+# (GPS-backed) estimate. Prove arm/takeoff/hover/fly here, exactly the guide's
+# "fly first, think later". For HARD MODE (no GPS) set external_vision: true and
+# feed publish_vision_estimate() from the VIO module (separate build).
+#
+# Run (control-only first, camera off):
+#   uv run python main.py --adapter mavlink_px4 --steps 200 --config config/mavlink_px4_copter.yaml
+
+agent:
+  name: autonomy_agent_px4_copter
+  loop_hz: 10
+
+perception:
+  backend: cv
+  min_confidence: 0.60
+
+  cue_to_state:
+    stop: stop
+    obstacle: avoid_obstacle
+    left: turn_left
+    right: turn_right
+    go: drive_forward
+    # 3D states are available via controller_3d (climb / descend /
+    # strafe_left / strafe_right). Map cues to them once the held-out course's
+    # vertical/lateral segments are understood.
+
+  cv:
+    obstacle_distance_m: 5.0
+    min_blob_fraction: 0.005
+    obstacle_brightness: 45.0
+    color_to_cue:
+      red: stop
+      green: go
+      blue: left
+      yellow: right
+
+reasoning:
+  enabled: true
+  provider: vllm
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  base_url: http://localhost:8001/v1
+  api_key: token-abc123
+  min_confidence: 0.70
+  semantic_cues:
+    - unknown
+    - sign
+    - puzzle
+  request_timeout_seconds: 20
+  max_output_tokens: 200
+  mock_semantic_demo: false
+
+arbitration:
+  min_reasoning_confidence: 0.65
+  max_reasoning_age_steps: 36
+  reasoning_pending_state: safe_slow
+
+# Vehicle-agnostic normalized commands. The PX4 adapter scales throttle by
+# max_speed_mps, lateral by max_strafe_mps, steering by max_yaw_rate_rps, and
+# lift into a held altitude target. lift/lateral default 0.0 (2D-safe).
+controller:
+  drive_forward: { throttle: 0.45, steering: 0.0, brake: 0.0 }
+  safe_slow: { throttle: 0.10, steering: 0.0, brake: 0.2 }
+  turn_left: { throttle: 0.25, steering: -0.55, brake: 0.0 }
+  turn_right: { throttle: 0.25, steering: 0.55, brake: 0.0 }
+  avoid_obstacle: { throttle: 0.0, steering: 0.55, brake: 0.35 }
+  stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  emergency_stop: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  unknown: { throttle: 0.0, steering: 0.0, brake: 1.0 }
+  # 3D states (only emitted when the loop uses controller_3d.compute_command_3d)
+  climb: { throttle: 0.0, steering: 0.0, brake: 0.0, lift: 0.6, lateral: 0.0 }
+  descend: { throttle: 0.0, steering: 0.0, brake: 0.0, lift: -0.6, lateral: 0.0 }
+  strafe_left: { throttle: 0.0, steering: 0.0, brake: 0.0, lift: 0.0, lateral: -0.6 }
+  strafe_right: { throttle: 0.0, steering: 0.0, brake: 0.0, lift: 0.0, lateral: 0.6 }
+
+logging:
+  enabled: true
+  log_dir: logs
+  frame_dir: logs/frames
+  save_frames: true
+
+mavlink:
+  # PX4 SITL offboard MAVLink port (QGC uses 14550). Adjust to the day-of value.
+  connection: "udp:127.0.0.1:14540"
+  heartbeat_timeout_seconds: 30
+  mode_timeout_seconds: 10
+  arm_timeout_seconds: 20
+  takeoff_alt_m: 5.0
+  takeoff_timeout_seconds: 40
+
+  # Dedicated setpoint stream rate (must stay well above PX4's ~2 Hz floor).
+  setpoint_hz: 20.0
+  priming_seconds: 1.0
+
+  # Indoor/arena-safe motion caps.
+  max_speed_mps: 1.0      # throttle 1.0 -> 1.0 m/s body forward velocity
+  max_strafe_mps: 0.7     # lateral 1.0 -> 0.7 m/s body lateral velocity
+  max_yaw_rate_rps: 0.5   # steering 1.0 -> 0.5 rad/s yaw rate
+  alt_hold_gain: 0.5
+  max_climb_mps: 0.5
+  min_alt_m: 0.5
+  max_alt_m: 30.0
+  allow_reverse: false
+  max_steps: 10000
+
+  # HARD MODE (no GPS): set true and run the VIO module feeding
+  # publish_vision_estimate(); PX4 then localizes from VISION_POSITION_ESTIMATE.
+  external_vision: false
+  vision_hz: 20.0
+
+  # Start "none" to prove arm/takeoff/hover/forward, then switch to "shm" with
+  # the WebRTC->shm bridge (or "udp"/"device") once the video transport is up.
+  video_source: none
+  video_path: /dev/shm/px4_frame.npy
+  image_width: 640
+  image_height: 480

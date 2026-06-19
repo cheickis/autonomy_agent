@@ -4,26 +4,82 @@ version = "0.1.0"
 description = "Comms-denied autonomy agent: gated perception -> reasoning -> control loop"
 readme = "README.md"
 requires-python = ">=3.10"
+
+# CORE = what the agent imports to run against the graded PX4 stack.
+# Changes vs the original:
+#   + pymavlink : the PX4 OFFBOARD adapter does `from pymavlink import mavutil`.
+#                 It was missing from deps AND from uv.lock, so a clean `uv sync`
+#                 produced an env where the spine adapter could not import.
+#   + requests  : the literal transport to local vLLM (reasoner.py) and the HTTP
+#                 health check. It was only present transitively via streamlit;
+#                 relying on a transitive dep for the VLM client is fragile.
+#   - altair    : moved to the `dashboard` extra (it is a dashboard-only dep).
+#   - roslibpy  : moved to the `rover` extra (only the exhibit ros_rover uses it).
+#
+# opencv-python NOTE (read before installing on the GPU machine):
+#   This pulls the CPU pip wheel, which has NO CUDA and NO GStreamer. You built
+#   OpenCV with CUDA from source. Two cv2 installs in one venv conflict. On the
+#   GPU box: make your custom CUDA build visible to the venv and do NOT also
+#   install this wheel. It is kept here only so teammates/CI without the custom
+#   build still get a working cv2. Prefer running the CUDA-cv2 detector/optical-
+#   flow as its own worker process (same isolation pattern as vLLM and the frame
+#   bridge), so the agent venv's cv2 and the CUDA cv2 never collide.
 dependencies = [
     "numpy",
     "pyyaml",
-    "opencv-python",
-    "altair>=6.2.1",
-    "roslibpy>=2.0.0",
+    "opencv-python",   # see NOTE above re: custom CUDA build conflict
+    "requests",        # VLM transport + health checks (was transitive)
+    "pymavlink",       # PX4 OFFBOARD adapter spine import (was undeclared)
 ]
 
 [project.optional-dependencies]
+# Dashboard / replay UI. Run this on a SECOND machine during a graded run; a
+# browser + Streamlit on the GPU box grows Xorg VRAM and can OOM vLLM.
 dashboard = [
     "streamlit",
     "pandas",
+    "altair>=6.2.1",
 ]
 
+# Physical ROS2 rover exhibit only. Off the graded path.
+rover = [
+    "roslibpy>=2.0.0",
+]
+
+# WebRTC -> /dev/shm frame ingest bridge (the video seam the PX4 adapter reads
+# via video_source: shm). New for the pivot. Run the bridge as its own process.
+webrtc = [
+    "aiortc",
+    "av",
+]
+
+# Object detection tier (counting + single-target selection). Use class-agnostic
+# (objectness + your own color/shape classification) so it generalizes to the
+# held-out objects; stock COCO classes will not match them.
+# ALTERNATIVE: skip ultralytics/torch entirely and run YOLO ONNX through your
+# CUDA OpenCV dnn module (cv2.dnn + CUDA backend), keeping the agent venv torch-
+# free. If you go that route, this group is unnecessary.
+detect = [
+    "ultralytics",
+]
+
+# In-process transformers inference. You DO NOT need this for the serving path:
+# `vllm serve` runs Qwen in its own process and the agent reaches it over HTTP
+# via `requests`. Kept for the optional local/in-process route only. pillow is
+# also used by tools/inspect_green_hsv.py for png/jpg reads.
 vlm = [
     "transformers",
     "accelerate",
     "pillow",
     "torch",
 ]
+
+# VIO / state estimation for Hard mode (the graded core): intentionally NOT a
+# pip group. Most VIO stacks (OpenVINS, VINS-Fusion) are C++/ROS, not pip-
+# installable, and the choice is an integration decision. The lighter path is
+# GPU optical flow from your CUDA OpenCV build (cv2.cuda) feeding PX4's flow
+# input. Pick and cache the wheels/sources BEFORE event day; venue network may
+# be slow or filtered.
 
 [dependency-groups]
 dev = [
